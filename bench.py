@@ -14,6 +14,8 @@ ROOT = Path(__file__).resolve().parent
 ATG = ROOT / "atg"
 PROBE = ROOT / "probe"
 DISTANCE = ROOT / "distance"
+SPARSE = ROOT / "sparse"
+SPARSE_RULES = ("full", "random", "top", "distance", "conditional")
 CODECS = [
     ("orient", [ATG, "c", "--orient"], [ATG, "d"]),
     ("blend", [ATG, "c", "--blend"], [ATG, "d"]),
@@ -153,7 +155,7 @@ def probe_files(files, tile_size):
 
 
 def distance_results(output):
-    """Ideal bit costs and counts from the ATG11 decoder diagnostic."""
+    """Ideal bit costs and counts from the ATG11 decoder diagnostics."""
     rows = [line.split() for line in output.splitlines()]
     return {row[0]: dict(zip(row[::2], map(float, row[1::2]))) for row in rows}
 
@@ -195,6 +197,58 @@ def distance_files(files, window, folder):
               f" {r['wins']:10.0f} {r['losses']:10.0f} {better[rule]:9}")
 
 
+def sparse_files(files, folder, profile):
+    """Replay once per file, optionally cross-check genuinely sparse runs."""
+    packed, restored = folder / "archive", folder / "decoded"
+    totals = {}
+    elapsed = dict.fromkeys(SPARSE_RULES, 0.)
+    enc_ms = dec_ms = 0.
+    print("Ideal literal bits including exploration. Each bank is mixed with ATG11.")
+    columns = ("ATG11", "coin", *SPARSE_RULES)
+    print(*(f"{name:>12}" for name in columns), "file")
+    for i, source in enumerate(files):
+        enc_ms += timed([ATG, "c", "--v11"], source, packed)
+        dec_ms += timed([ATG, "d"], packed, restored)
+        filecmp.clear_cache()
+        if not filecmp.cmp(source, restored, shallow=False):
+            raise SystemExit(f"ATG11 failed to reproduce {source}")
+        with packed.open("rb") as stream:
+            rows = distance_results(subprocess.check_output([SPARSE], stdin=stream, text=True))
+        header = rows["literals"]
+        for name, row in rows.items():
+            total = totals.setdefault(name, {})
+            for key, value in row.items():
+                total[key] = total.get(key, 0) + value
+        print(*(f"{rows['ATG11'][c] if c in rows['ATG11'] else rows[c][c]:12.1f}"
+                for c in columns), source.name, flush=True)
+        if profile:
+            start = i % len(SPARSE_RULES)
+            for rule in SPARSE_RULES[start:] + SPARSE_RULES[:start]:
+                with packed.open("rb") as stream:
+                    t = time.perf_counter()
+                    output = subprocess.check_output([SPARSE, rule], stdin=stream, text=True)
+                    elapsed[rule] += time.perf_counter() - t
+                single = distance_results(output)
+                count = header["evaluations"] - (0 if rule == "full" else 248 * header["tested"])
+                if (single[rule] != rows[rule] or single["ATG11"] != rows["ATG11"]
+                        or single["literals"]["evaluations"] != count):
+                    raise SystemExit(f"{source} {rule} disagrees with replay")
+    h, ref = totals["literals"], totals["ATG11"]
+    print(f"{h['literals']:.0f} literals, {h['tested']:.0f} after exploration, {h['rounds']:.0f} selections")
+    print(f"ATG11 {ref['ATG11']:.1f} bits, with fair coin {ref['coin']:.1f} bits")
+    gain = ref["ATG11"] - totals["full"]["full"]
+    print("rule           bank bits    with ATG11    retained    evaluations" +
+          ("   decode s" if profile else ""))
+    for rule in SPARSE_RULES:
+        r = totals[rule]
+        retained = f"{(ref['ATG11'] - r[rule]) / gain:.2%}" if gain > 0 else "n/a"
+        count = h["evaluations"] - (0 if rule == "full" else 248 * h["tested"])
+        print(f"{rule:12} {r['alone']:12.1f} {r[rule]:13.1f} {retained:>11} {count:14.0f}" +
+              (f" {elapsed[rule]:10.3f}" if profile else ""))
+    if profile:
+        print(f"Ordinary ATG11 encode {enc_ms / 1000:.3f} s, decode {dec_ms / 1000:.3f} s")
+
+
 def factor_usage(path):
     """Count selected factor blocks after a successful round trip."""
     used = total = 0
@@ -218,6 +272,10 @@ def timed(command, source, target):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     group = parser.add_mutually_exclusive_group()
+    group.add_argument("--sparse", action="store_true",
+                       help="replay eight-of-256 predictor selections on ATG11 literals")
+    group.add_argument("--sparse-profile", action="store_true",
+                       help="also time each rule separately and verify it matches replay")
     group.add_argument("--distance", type=int, choices=(256, 1024, 4096),
                        help="score predictor pairs on future windows of ATG11 literals")
     group.add_argument("--probe", type=int, choices=(1024, 4096, 16384),
@@ -242,6 +300,10 @@ def main():
             parser.error("empty input manifest")
     with tempfile.TemporaryDirectory() as temp:
         folder = Path(temp)
+        if args.sparse or args.sparse_profile:
+            if not ATG.exists() or not SPARSE.exists():
+                parser.error("build both tools with make atg sparse")
+            return sparse_files(args.files or examples(folder), folder, args.sparse_profile)
         if args.distance:
             if not DISTANCE.exists() or not ATG.exists():
                 parser.error("build both tools with make atg distance")

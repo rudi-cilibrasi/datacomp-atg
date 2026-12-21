@@ -817,7 +817,7 @@ struct Orientation {
 // patch lists and the ATG4 payloads always use the ordinary coder.
 bool probe_literal(Coder &coder, bool bit, unsigned p);
 #endif
-#ifdef ATG_DISTANCE
+#ifdef ATG_OBSERVE
 void observe_prediction(unsigned shift, const int *x, unsigned p, bool bit);
 #endif
 
@@ -936,7 +936,7 @@ struct Mixer {
 #endif
         }
 
-#ifdef ATG_DISTANCE
+#ifdef ATG_OBSERVE
         observe_prediction(shift, x, p, bit);
 #endif
         // Train the shared mixer on its original placement in every trial.
@@ -1541,8 +1541,8 @@ void decompress(FILE *in, FILE *out) {
         read_bytes(in, &history, 1);
         if (history >= History::reset) throw Error("unknown ATG6 model");
     }
-#ifdef ATG_DISTANCE
-    if (mixing != Mixing::combined) throw Error("distance expects an ATG11 model 0 archive");
+#ifdef ATG_OBSERVE
+    if (mixing != Mixing::combined) throw Error("diagnostic expects an ATG11 model 0 archive");
 #endif
     Stream stream(history, mixing);
     while (unsigned n = get32(in)) {
@@ -1585,7 +1585,7 @@ void decompress(FILE *in, FILE *out) {
     if (ferror(in)) throw Error("read failed");
 }
 
-#if !defined(ATG_PROBE) && !defined(ATG_DISTANCE)
+#if !defined(ATG_PROBE) && !defined(ATG_OBSERVE) && !defined(ATG_LATENT)
 int main(int argc, char **argv) {
     bool encode = argc > 1 && !strcmp(argv[1], "c");
     Mode mode = Mode::aligned;

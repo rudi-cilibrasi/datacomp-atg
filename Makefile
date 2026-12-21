@@ -9,12 +9,18 @@ probe: probe.cpp atg.cpp
 distance: distance.cpp atg.cpp
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(LDFLAGS) -o $@
 
+sparse: sparse.cpp atg.cpp
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(LDFLAGS) -o $@
+
+latent: latent.cpp atg.cpp
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(LDFLAGS) -o $@
+
 .PHONY: test bench clean
-test: atg probe distance
+test: atg probe distance sparse latent
 	python3 test.py
 
 bench: atg
 	python3 bench.py
 
 clean:
-	$(RM) atg probe distance
+	$(RM) atg probe distance sparse latent

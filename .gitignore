@@ -1,4 +1,6 @@
 /atg
 /probe
 /distance
+/sparse
 __pycache__/
+/latent

@@ -1,5 +1,5 @@
 // Score causal predictor choices while decoding a real ATG11 archive.
-#define ATG_DISTANCE
+#define ATG_OBSERVE
 #include "atg.cpp"
 
 namespace {

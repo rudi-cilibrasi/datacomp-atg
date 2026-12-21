@@ -88,4 +88,4 @@ The benchmark reports size and elapsed time, then checks every decoded file
 byte for byte. The [17-file manifest](holdout.txt) lists local system paths.
 Use `--ordinary --manifest holdout.txt` if those files are installed.
 
-[Explore the experiments](docs/experiments.md) · [Factoring prediction errors](docs/experiments.md#factoring-prediction-errors) · [Stream format](docs/experiments.md#stream-format)
+[Explore the experiments](docs/experiments.md) · [Discovering hidden structure](docs/latent.md) · [Factoring prediction errors](docs/experiments.md#factoring-prediction-errors) · [Stream format](docs/experiments.md#stream-format)

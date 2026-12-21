@@ -11,8 +11,8 @@ experiments you can still reproduce with the same executable.
 | Geometry | [First two models](#geometry-and-the-first-two-models) · [Selection](#atg3-model-selection) · [Factorization](#atg4-whole-block-experiment) · [Alignment](#atg5-alignment-of-recurring-byte-sequences) |
 | Prediction | [Graph](#atg6-prediction-across-blocks) · [Mixer](#atg7-hierarchical-mixing-and-learned-geometry) · [Overlap](#atg8-experiment-with-predictor-overlap) |
 | Long-range patterns | [Recall](#atg9-long-range-associative-memory) · [Phrases](#atg10-hierarchical-phrase-prediction) · [Combined model](#atg11-phrases-and-long-range-recall) |
-| Learning geometry | [Diagonal placement](#learning-the-diagonal) · [Information distance](#information-distance-between-predictors) |
-| Local structure | [Factoring prediction errors](#factoring-prediction-errors) |
+| Learning geometry | [Diagonal placement](#learning-the-diagonal) · [Information distance](#information-distance-between-predictors) · [Eight of 256](#selecting-eight-of-256-predictors) |
+| Local structure | [Factoring prediction errors](#factoring-prediction-errors) · [Discovering hidden groups](latent.md) |
 | Compatibility | [Stream format](#stream-format) |
 
 ## Using atg
@@ -755,6 +755,117 @@ literals. This agrees with the [verbatim bypass experiment](#factoring-predictio
 Distance helped pick a pair in isolation. The results give little reason
 to add that pair to ATG11. These estimates omit other coding decisions,
 headers and arithmetic rounding, so they cannot be read as archive sizes.
+
+## Selecting eight of 256 predictors
+
+Can we skip most of the forecasts in a large model while keeping its
+predictive value? The [sparse diagnostic](../sparse.cpp) records one
+window at a time in memory. Replay uses the same forecasts for every
+selection rule. Profiling also runs each rule separately, skips inactive
+forecasts and checks that the scores reproduce the replay.
+
+    make atg sparse
+    python3 bench.py --sparse
+    python3 bench.py --sparse-profile --manifest holdout.txt --manifest orientation.txt
+    ./atg c --v11 input.bin | ./sparse distance
+
+The diagnostic observes literals during ATG11 decoding. Both modes still
+run the existing decoder and check its block checksums. The Python driver
+also verifies a separate byte-for-byte round trip.
+
+### The candidate bank
+
+The history below counts literal bytes. Skipped copies still influence
+the underlying ATG11 graph and phrase signals.
+
+| Candidates | Forecast |
+| ---: | --- |
+| 64 | Literal at each lag from 1 through 64 |
+| 64 | XOR and modular predictions from three corners at 32 even widths from 2 to 64 |
+| 64 | Linear extrapolation and XOR of two earlier values at lags d and 2d for d from 1 to 32 |
+| 32 | Eight most recent continuations for each suffix length from 1 through 4, using bounded hash tables |
+| 32 | Graph or one of three phrase predictions, backing off at weak bits to one of eight power-of-two lags |
+
+Missing history starts at zero. A weak bit has less than one bit of
+absolute log odds. Each binary forecast gets a separate half-count model
+for the actual bit given its forecast, at each of the eight bit positions.
+
+### Selection and replay
+
+Each window starts with 256 exploration literals coded at the ATG11
+cost. All candidates run during exploration. The sparse rules choose
+eight using only those observations and keep them for the next 3,840
+literals or until the file ends. Selection pools the eight bit positions
+to measure gains in half-count coding cost over unconditional prediction.
+
+* `random` samples without replacement from a fixed seed.
+* `top` picks the largest individual gains.
+* `distance` discounts each positive gain by multiplying it by the
+  smallest information distance to a selected forecast. It uses the
+  binary version of the conditional code distance above. Incremental
+  updates require 1,764 comparisons per selection instead of all 32,640.
+* `conditional` greedily picks the candidate that minimizes the cost
+  of the target given the joint binary forecasts of the growing set.
+
+For scoring, each expert keeps its exploration counts and updates them
+on subsequent bits. Within each bit position, experts start the test
+portion with equal weight. The diagnostic computes the ideal cost of
+their Bayesian mixture from their sequence likelihoods. The `bank bits`
+column includes exploration and that mixture. The `with ATG11` column
+adds a second Bayesian mixture, giving the bank and ATG11 equal prior
+weight. The coin control uses a 50/50 predictor in place of the bank.
+Each new window resets these counts and weights. The literal history
+and ATG11 state continue normally.
+
+### Results on ordinary files
+
+The [17-file](../holdout.txt) and [12-file](../orientation.txt) samples
+contained 10,648,767 observed literals. Of these, 9,980,153 fell after
+exploration. Ordinary ATG11 cost 50,869,007 ideal literal bits. The table
+excludes copy decisions, headers and arithmetic rounding. The diagnostic
+does not write a new archive.
+
+| Rule | Bank bits | With ATG11 | Candidate evaluations |
+| --- | ---: | ---: | ---: |
+| All 256 | 66,735,617 | 50,771,350 | 2,726,084,352 |
+| Random eight | 73,261,595 | 50,775,790 | 251,006,408 |
+| Top eight | 66,939,733 | 50,770,297 | 251,006,408 |
+| Information distance | 66,966,097 | 50,770,267 | 251,006,408 |
+| Conditional gain | 67,130,356 | 50,769,958 | 251,006,408 |
+| Fair coin | — | **50,768,174** | 0 |
+
+The sparse schedules cut candidate evaluations by a factor of 10.86.
+Counts exclude the shared decoder, history maintenance and selection
+work. The benchmark reports the fraction of the full bank's improvement
+over ATG11 retained by each mixture, or `n/a` if the full bank lost.
+Even random selection retained 95.45% on this sample.
+
+Distance saved only 29 ideal bits over individual ranking with ATG11.
+The standalone bank cost 26,364 more bits with distance than with
+individual ranking. Removing the two PDFs erased every mixture's gain
+over ATG11. The evidence favors simple ranking if a small bank is
+needed and gives little reason to add this bank to the compressor.
+
+### Measured cost of skipping forecasts
+
+Each standalone rule reproduced the replay scores on all 29 files.
+Times below sum one local wall-clock run per file, with the order of
+the rules rotated across files. Peak resident memory is the largest
+per-process value reported by GNU time. Treat small differences as noise.
+
+| Decoder run | Seconds | Peak MiB |
+| --- | ---: | ---: |
+| Ordinary ATG11 | 22.09 | 43.2 |
+| All 256 | 38.26 | 44.8 |
+| Random eight | 25.99 | 44.6 |
+| Top eight | 27.35 | 44.6 |
+| Information distance | 27.09 | 44.6 |
+| Conditional gain | 35.41 | 44.8 |
+
+Distance ran 1.41 times as fast as the full bank, below the 3× target.
+The shared decoder accounts for much of the time. All standalone rules
+reserve the same 1 MiB forecast buffer. These are decoder-side diagnostic
+times. Encoding still uses ordinary ATG11.
 
 ## Factoring prediction errors
 

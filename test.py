@@ -10,7 +10,9 @@ import tempfile
 import unittest
 import zlib
 
-from bench import DISTANCE, PROBE, distance_results, low_rank_grid, probe_examples, probe_sizes
+import latent
+from bench import (DISTANCE, PROBE, SPARSE, SPARSE_RULES, distance_results,
+                   low_rank_grid, probe_examples, probe_sizes)
 
 ATG = os.environ.get("ATG", str(Path(__file__).with_name("atg").resolve()))
 BLOCK = 256 * 1024
@@ -28,6 +30,145 @@ def run(*args, data=b"", success=True):
     elif result.returncode != 1 or not result.stderr:
         raise AssertionError(f"expected clean failure, got {result.returncode}: {result.stderr!r}")
     return result.stdout
+
+
+class LatentTests(unittest.TestCase):
+    def test_blind_recovery_and_shuffled_control(self):
+        data, truth, states = latent.planted()
+        split = 12288
+        models = latent.measure(data, split)
+        winner = min(models.values(), key=lambda m: m["bytes"])
+        self.assertEqual((winner["method"], winner["width"]), ("distance", 4))
+        groups, correct = latent.recovery(winner, truth, states, data, split)
+        self.assertEqual(groups, 4)
+        self.assertGreater(correct, 4050)
+        for name in ("observed", "adjacent", "contexts"):
+            self.assertLess(winner["test"], models[name]["test"])
+        null = latent.measure(latent.shuffled(data, split), split)
+        self.assertEqual(min(null, key=lambda k: null[k]["bytes"]), "raw")
+
+    def test_frozen_selection_and_partial_records(self):
+        data, _, _ = latent.planted(rows=512)
+        left = latent.measure(data + bytes(203), len(data), 4)
+        right = latent.measure(data + b"\xff"*203, len(data), 4)
+        self.assertEqual(left["raw"]["test"], 14+203)
+        for name, m in left.items():
+            self.assertEqual(m["groups"], right[name]["groups"])
+            self.assertEqual(m["bytes"], right[name]["bytes"])
+            if name != "raw":
+                self.assertEqual(m["bytes"], 14+sum(g["bytes"] for g in m["groups"]))
+                self.assertEqual(sorted(j for g in m["groups"] for j in g["cols"]),
+                                 list(range(32)))
+
+    def test_input_bounds(self):
+        self.assertEqual(latent.measure(b"", 0)["raw"]["bytes"], 14)
+        for width, split, data in [(3, 0, b""), (1, 2, b"x"), (1, 0, bytes(65537))]:
+            p = subprocess.run([latent.LATENT, str(width), str(split)],
+                               input=data, capture_output=True)
+            self.assertNotEqual(p.returncode, 0)
+            self.assertTrue(p.stderr)
+
+    def test_word_evaluation(self):
+        data = (bytes(4) + b"\xff"*4)*512
+        paths = [Path("a"), Path("b")]*512
+        labels = [0, 1]*512
+        split = 3072
+        models = latent.measure(data, split, 4)
+        # Use a known group to check state naming independently of model selection.
+        group = dict(k=2, cols=[0, 1, 2], params=[127, 255, 255, 255, 127, 0, 0, 0])
+        score = latent.score_source({"groups": [group]}, labels, data, split,
+                                    list(range(32)), paths)
+        self.assertEqual(score["correct"], 256)
+        self.assertEqual(score["held_out_files"], [{"b": 128}, {"a": 128}])
+        self.assertEqual(score["means"], 256)
+        self.assertEqual(score["single"], 256)
+        self.assertLess(models["observed"]["test"], models["independent"]["test"])
+
+    def test_hidden_sources(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            # Held-out words must stay out of the vocabulary.
+            for i in range(8):
+                terms = [b"word" + bytes([97+i, 97+j]) for j in range(16)]
+                Path(tmp, f"{i//4}-{i}").write_bytes(b" ".join(terms*8))
+            patterns = [str(Path(tmp, f"{i}-*")) for i in range(2)]
+            Path(tmp, "0-link").symlink_to(Path(tmp, "0-0"))
+            (data, split, vocab), labels, paths = latent.contrast(patterns, 51)
+            cut = split//4
+            self.assertEqual((cut, len(labels)-cut), (12, 4))
+            self.assertTrue(set(paths[:cut]).isdisjoint(paths[cut:]))
+            self.assertEqual(data[split:], bytes(16))
+            self.assertEqual(len(vocab), 32)
+            with self.assertRaises(ValueError):
+                latent.contrast(patterns*2, 51)
+
+
+class SparseTests(unittest.TestCase):
+    def measure(self, archive, *options):
+        command = [os.environ.get("SPARSE", SPARSE), *options]
+        return distance_results(subprocess.check_output(command, input=archive).decode())
+
+    def test_sparse_replay(self):
+        rng = random.Random(51)
+        archive = run("c", "--v11", data=bytes(rng.randrange(32) for _ in range(8501)))
+        rows = self.measure(archive)
+        h = rows["literals"]
+        self.assertEqual(h["rounds"], 3)
+        self.assertEqual(h["tested"], h["literals"] - 3 * 256)
+        self.assertEqual(h["evaluations"], h["literals"] * 256)
+        for name in SPARSE_RULES:
+            single = self.measure(archive, name)
+            self.assertEqual(single[name], rows[name])
+            self.assertEqual(single["ATG11"], rows["ATG11"])
+            expected = h["evaluations"] - (0 if name == "full" else 248 * h["tested"])
+            self.assertEqual(single["literals"]["evaluations"], expected)
+            self.assertLessEqual(rows[name][name], rows["ATG11"]["ATG11"] + 8*h["rounds"])
+
+    def test_sparse_cost(self):
+        # Independently replay the first random subset bit by bit. These
+        # 319 literals contain no copies and end partway through a word.
+        rng = random.Random(51)
+        data = bytes(rng.randrange(32) for _ in range(319))
+        rows = self.measure(run("c", "--v11", data=data), "random")
+        self.assertEqual(rows["literals"]["tested"], 63)
+        total = rows["ATG11"]["warmup"]
+        for k in range(8):
+            likelihoods = []
+            for candidate in (70, 66, 155, 87, 95, 166, 10, 91):
+                counts = [[.5, .5], [.5, .5]]
+                likelihood = 1.
+                for i, actual in enumerate(data):
+                    def lag(d):
+                        return data[i-d] if i >= d else 0
+                    if candidate < 64:
+                        forecast = lag(candidate+1)
+                    elif candidate < 96:
+                        width = 2 + 2*(candidate % 32)
+                        forecast = lag(1) ^ lag(width) ^ lag(width+1)
+                    else:
+                        d = 1 + candidate % 32
+                        forecast = 2*lag(d) - lag(2*d) if candidate < 160 else lag(d) ^ lag(2*d)
+                    cell = counts[(forecast >> k) & 1]
+                    y = (actual >> k) & 1
+                    if i >= 256:
+                        likelihood *= cell[y] / sum(cell)
+                    cell[y] += 1
+                likelihoods.append(likelihood)
+            total -= math.log2(sum(likelihoods) / len(likelihoods))
+        self.assertAlmostEqual(total, rows["random"]["alone"], places=5)
+
+    def test_sparse_boundaries(self):
+        rng = random.Random(51)
+        data = bytes(rng.randrange(32) for _ in range(4097))
+        for length, tested in ((0, 0), (256, 0), (257, 1), (4096, 3840), (4097, 3840)):
+            rows = self.measure(run("c", "--v11", data=data[:length]))
+            self.assertEqual(rows["literals"]["tested"], tested)
+            if not tested:
+                self.assertEqual(rows["ATG11"]["warmup"], rows["full"]["full"])
+        archive = run("c", "--v11", data=data)
+        for blob in (archive[:-1], run("c", data=data)):
+            result = subprocess.run([os.environ.get("SPARSE", SPARSE)], input=blob, capture_output=True)
+            self.assertEqual(result.returncode, 1)
+            self.assertFalse(result.stdout)
 
 
 class DistanceTests(unittest.TestCase):
