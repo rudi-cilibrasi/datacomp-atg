@@ -158,7 +158,7 @@ def main():
             files = args.files or recall_examples(folder)
         elif args.ordinary:
             codecs = [c for c in CODECS if c[0] in ("ATG11", "ATG10", "ATG9", "ATG8", "indep", "calib", "ATG7", "xz -6")]
-            files = args.files or [ROOT / p for p in ("atg.cpp", "README.txt", "bench.py", "test.py")]
+            files = args.files or [ROOT / p for p in ("atg.cpp", "README.md", "bench.py", "test.py")]
         brief = args.ordinary or args.recall or args.phrases
         totals = {name: 0 for name, _, _ in codecs}
         print(f"{'codec':7} {'input B':>11} {'output B':>11} {'out/in':>8} "

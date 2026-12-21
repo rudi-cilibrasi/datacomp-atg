@@ -1,13 +1,19 @@
-Please try to make a small, simple data compressor based on arithmetic tensor geometry.
+# ATG experiments and stream format
 
-It must be lossless.
-It must work for any file.
+[Back to the quick start](../README.md)
 
-I want to do some tests with this approach to see how it compared to common compressors like xz.
+Run the examples from the repository root. The version numbers identify
+experiments you can still reproduce with the same executable.
 
+| Topic | Sections |
+| --- | --- |
+| Running comparisons | [Commands](#using-atg) · [Benchmarks](#comparing-compressors) |
+| Geometry | [First two models](#geometry-and-the-first-two-models) · [Selection](#atg3-model-selection) · [Factorization](#atg4-whole-block-experiment) · [Alignment](#atg5-alignment-of-recurring-byte-sequences) |
+| Prediction | [Graph](#atg6-prediction-across-blocks) · [Mixer](#atg7-hierarchical-mixing-and-learned-geometry) · [Overlap](#atg8-experiment-with-predictor-overlap) |
+| Long-range patterns | [Recall](#atg9-long-range-associative-memory) · [Phrases](#atg10-hierarchical-phrase-prediction) · [Combined model](#atg11-phrases-and-long-range-recall) |
+| Compatibility | [Stream format](#stream-format) |
 
-Using atg
-=========
+## Using atg
 
 Build with make and a C++17 compiler. The codec has no external dependencies.
 
@@ -43,8 +49,7 @@ streaming because earlier blocks may have been written before a later error.
     ./atg c --single input.bin one-level.atg
     ./atg c --v11 input.bin combined.atg
 
-Comparing compressors
-=====================
+## Comparing compressors
 
 Tests use Python 3.9 or newer. Benchmarks also require xz on PATH.
 
@@ -60,10 +65,11 @@ Tests use Python 3.9 or newer. Benchmarks also require xz on PATH.
     python3 bench.py --phrases input.bin another-file
     python3 bench.py --phrases --manifest holdout.txt
 
-For ordinary files, --ordinary compares these models and single-threaded
-xz -6. With no files it uses this README and the repository's C++ and
+For ordinary files, `--ordinary` compares these models and single-threaded
+xz -6. With no files it uses the main README and the repository's C++ and
 Python sources. It sums separate archives, including their headers.
 
+~~~text
   Label   Encoder option    Prediction
   ATG11   --v11             ATG10 with cross-block associative memory
   ATG10   --v10             ATG7 with three levels of learned phrases
@@ -72,6 +78,7 @@ Python sources. It sums separate archives, including their headers.
   indep   --independent     Calibration assuming independent successes
   calib   --calibrate       Calibration without predictor groups
   ATG7    --v7 (default)    Original hierarchical mixer
+~~~
 
 Compare ATG8 with indep to test whether observing overlap helps. Compare
 both with calib to see how much the grouping adds to plain calibration.
@@ -79,7 +86,7 @@ All seven models use the same 4 MiB block limit and build on ATG7.
 For single-block inputs ATG9 and ATG7 produce identical payloads,
 as do ATG11 and ATG10.
 
-Use --recall to compare ATG11, ATG10, ATG9 and ATG7 at 256 KiB per
+Use `--recall` to compare ATG11, ATG10, ATG9 and ATG7 at 256 KiB per
 block with xz -6.
 Without file arguments the benchmark generates two independent random
 blocks, then appends an exact repeat of the first, a shifted and edited
@@ -89,16 +96,16 @@ request logs between a random block and a partial edited repeat, then
 continues with fresh log records. The dictionary starts empty for
 each file.
 
-Use --phrases to compare ATG11, ATG10, its single-level control, ATG7 and
+Use `--phrases` to compare ATG11, ATG10, its single-level control, ATG7 and
 single-threaded xz -6. Without file arguments it uses the built-in
-examples. The optional --manifest argument reads one path per line.
+examples. The optional `--manifest` argument reads one path per line.
 Relative paths start at the manifest's directory. The supplied
-holdout.txt lists the exact local paths used in the ATG10 experiment.
+[holdout.txt](../holdout.txt) lists the exact local paths used in the ATG10 experiment.
 The files depend on the installed packages and are not bundled.
 On other systems, supply your own manifest or individual files.
 
 The full benchmark includes earlier models and their controls. To study
-ATG7, compare ATG6 with mixer (--small --fixed) to measure hierarchical
+ATG7, compare ATG6 with mixer (--small `--fixed`) to measure hierarchical
 mixing, then with small (--small) to add the learned square. Compare
 small with ATG7 to measure larger blocks. Files up to 256 KiB have the
 same block boundaries under both limits.
@@ -114,24 +121,25 @@ means ATG3 or raw storage won on all three blocks.
 The built-in corpus includes the source code, variable-length text records,
 repeated and random data, and six synthetic grids.
 
+~~~text
   shared-low-bits   Each column has a fixed low nibble and random high bits.
   shared-high-bits  The nibbles of the first grid are swapped.
   xor-grid          Cell (i,j) is row[i] XOR column[j].
   add-grid          Cell (i,j) is (row[i] + column[j]) modulo 256.
   rank-6            Six random outer products per bit plane, combined by XOR.
   rank-6-noisy      The same grid with one bit flipped in each of 1,000 bytes.
+~~~
 
 Compare on your own files before drawing conclusions about compression
 in general. Each version changes several predictions together. The gap
 between versions measures their combined effect. ATG3 through ATG11 can try
 multiple models on structured blocks, so check both size and time.
 
-Design
-======
+## Geometry and the first two models
 
 The starting point is the shared-index cost in OpenAI's preprint
-"Arithmetic tensor geometry" (December 11, 2026).
-https://github.com/openai/math/tree/main/preprints/Arithmetic-tensor-geometry-December-11-2026
+[Arithmetic tensor geometry](https://github.com/openai/math/tree/main/preprints/Arithmetic-tensor-geometry-December-11-2026)
+(December 11, 2026).
 
 For a shared index with d possible values at planar sites S, the cost is
 
@@ -189,8 +197,7 @@ The additive predictor uses the same four-site cost per bit as a heuristic.
    trained tables. Each possible bit has a nonempty arithmetic interval,
    so even an incorrect prediction decodes exactly.
 
-ATG3 model selection
-====================
+## ATG3 model selection
 
 ATG3 uses ATG2's width search. It always tries the context model below.
 When the sampled layout score is at least 0.75 (750 in the integer code),
@@ -217,10 +224,9 @@ The context model makes three changes.
    weights are kept for each bit position and for different amounts of
    history evidence. The calculations use fixed-point integers throughout.
 
-ATG4 whole-block experiment
-==========================
+## ATG4 whole-block experiment
 
-Use --factor to try storing the structure of a block explicitly. It
+Use `--factor` to try storing the structure of a block explicitly. It
 compares the complete candidate payloads with the ATG3 winner for each
 block. All headers have the same size, so the result cannot be larger
 than ATG3. Searching takes extra encoding time even if every block falls
@@ -266,8 +272,7 @@ product gave the same size on both rank-6 examples. These tests show the
 value of finding a low-rank layout. They do not establish an advantage
 for the specific ATG cost function.
 
-ATG5 alignment of recurring byte sequences
-=========================================
+## ATG5 alignment of recurring byte sequences
 
 Ordinary files often repeat phrases or records at irregular distances.
 ATG5 keeps ATG3's grid and builds additional squares from earlier bytes
@@ -300,16 +305,15 @@ disagreeing groups, the initial probability and whether a copy is in
 progress. For example, when the same text has ended in several different
 digits, the model can learn to spend fewer bits on a failed copy.
 
-Use --votes to isolate the new geometric weighting. It uses the same
+Use `--votes` to isolate the new geometric weighting. It uses the same
 references and learning rules, replacing H for the new squares with
 2/3 times the number of supporting references. The maximum score remains
 2. Both variants retain the earlier ATG3 geometry and ATG2 fallback.
-Compare ATG5 with --v3 to measure the whole change and with --votes to
+Compare ATG5 with `--v3` to measure the whole change and with `--votes` to
 measure the extra effect of the half-perimeter. The new lookups and
 larger mixer cost processing time, and sizes can increase on some files.
 
-ATG6 prediction across blocks
-=============================
+## ATG6 prediction across blocks
 
 ATG6 keeps ATG5's geometry and learns from earlier blocks in two ways.
 First, consecutive blocks using the ordinary model share their literal
@@ -347,14 +351,13 @@ graph. Both sides discard the ordinary literal statistics at that point.
 Copy positions, grid neighbors and the four-byte context start fresh in
 every block. ATG6 blocks must be decoded in order.
 
-Use --v5 for independent blocks. Compare it with --stats-only to measure
-sharing literal statistics, then with --no-merge to measure adding the
-graph. At capacity --no-merge keeps learning counts on a fixed graph.
-Compare it with --v6 to isolate the effect of merging and reusing
+Use `--v5` for independent blocks. Compare it with `--stats-only` to measure
+sharing literal statistics, then with `--no-merge` to measure adding the
+graph. At capacity `--no-merge` keeps learning counts on a fixed graph.
+Compare it with `--v6` to isolate the effect of merging and reusing
 states. Smaller files may never fill the graph.
 
-ATG7 hierarchical mixing and learned geometry
-=============================================
+## ATG7 hierarchical mixing and learned geometry
 
 ATG7 keeps the predictive graph and adds a second level to the mixer.
 The shared weights still depend on the bit position and the available
@@ -383,13 +386,13 @@ from this square.
   the bit prefix. A bounded hash table holds these counts.
 
 The encoder and decoder select the same sites from earlier bytes.
-ATG7 sends no positions. --fixed omits all three new inputs and retains
+ATG7 sends no positions. `--fixed` omits all three new inputs and retains
 the earlier geometry. The learned scores, counts and mixer weights carry
 across consecutive ordinary blocks. Raw and ATG2 blocks clear these
 statistics, while the graph continues to learn from all bytes.
 
 The 48,000-byte example in test_learned_square uses the two markers
-described above. ATG7 used 20,060 bytes and --fixed used 27,076 bytes.
+described above. ATG7 used 20,060 bytes and `--fixed` used 27,076 bytes.
 That example deliberately favors the learned square. The effect on
 ordinary files is smaller and can go either way. On a local sample of
 JSON, XML, a TrueType font, Bash and Git it saved 17,777 bytes in total.
@@ -399,14 +402,13 @@ including the learned counts. They do not isolate the hull formula.
 
 The default block limit is 4 MiB. This extends the range of exact copies
 and reduces how often block-local tables start over. It also increases
-buffering and can delay output on a pipe. --small restores the 256 KiB
+buffering and can delay output on a pipe. `--small` restores the 256 KiB
 limit. Even with larger blocks, exact copies stay within a single block.
 ATG7 requires sequential decoding, just like ATG6.
 
-ATG8 experiment with predictor overlap
-======================================
+## ATG8 experiment with predictor overlap
 
-Use --v8 to learn which predictors succeed together. The experiment
+Use `--v8` to learn which predictors succeed together. The experiment
 keeps ATG7's mixer and learns a separate correction to its probability
 for each literal bit. The mixer continues training on its original
 prediction. Copies and grid blocks use the existing coding rules.
@@ -426,7 +428,7 @@ the half-perimeter of the triangle with the origin is
 
 Two voters with 16 hits each therefore score 16 if they were correct
 on exactly the same bits, or 32 if their successes were disjoint.
---independent estimates 24 in both cases. It estimates the second
+`--independent` estimates 24 in both cases. It estimates the second
 voter's additional hits by multiplying its hit rate by the number of
 misses of the first voter, rounding to the nearest integer.
 
@@ -437,7 +439,7 @@ An empty group contributes zero. These triangles are evaluated separately
 and require no global planar embedding of the eight predictors.
 
 Subtract the one score from the zero score. The difference selects
-one of 17 groups. --calibrate always uses the middle group. Within
+one of 17 groups. `--calibrate` always uses the middle group. Within
 each group, separate counts track the actual bits by bit position and
 65 ranges on the mixer's log-odds scale. Interpolate these counts with
 the original probability at a prior weight of 32. Update the counts and
@@ -450,12 +452,11 @@ Across the two five-file samples described above, ATG7 produced
 overlap used 4,280,489 bytes and the independence estimate used
 4,280,024. Most of the gain came from calibration. Measuring overlap
 cost 465 bytes relative to assuming independence, so ATG8 remains
-an opt-in experiment. Test on your own inputs with bench.py --ordinary.
+an opt-in experiment. Test on your own inputs with bench.py `--ordinary`.
 
-ATG9 long-range associative memory
-==================================
+## ATG9 long-range associative memory
 
-Use --v9 to let ATG7 copy from earlier blocks. The predictive graph
+Use `--v9` to let ATG7 copy from earlier blocks. The predictive graph
 continues to learn from every byte. A separate dictionary stores actual
 byte sequences. An entry can survive an arbitrarily long gap if other
 data leaves its slot alone. Eviction limits what can be recovered.
@@ -498,7 +499,7 @@ differences use high bit first with learned prefix counts. Both sides
 update the graph with the restored bytes and cancel any
 local copy in progress. The dictionary stays unchanged within the block.
 
-On the built-in --recall benchmark, ATG9 used 524,359 bytes for the
+On the built-in `--recall` benchmark, ATG9 used 524,359 bytes for the
 exact repeat and 526,447 for the edited repeat. ATG7 used 785,737 and
 785,861 respectively. Both used 786,489 for the unrelated input.
 ATG9 remains opt-in because it requires extra memory and an encoder
@@ -507,11 +508,10 @@ In a separate test, a 256 KiB random sequence survived a 20 MiB gap of
 zeros. The zeros used very few keys. A gap with many distinct keys can
 evict earlier entries much sooner.
 
-ATG10 hierarchical phrase prediction
-=====================================
+## ATG10 hierarchical phrase prediction
 
-Use --v10 to learn recurring sequences online. ATG10 adds three phrase
-levels to ATG7. --single uses only the first level. Both keep ATG7's
+Use `--v10` to learn recurring sequences online. ATG10 adds three phrase
+levels to ATG7. `--single` uses only the first level. Both keep ATG7's
 geometry, local copies and predictive graph. Neither uses ATG8 calibration
 or the ATG9 dictionary.
 
@@ -550,7 +550,7 @@ quality. All actual copy bytes still come from ATG7's verified history.
 The model was selected on the earlier five-file development sample and
 then tested on 17 different files totaling 14,847,945 bytes. Each file
 was compressed separately and decoded byte for byte. The local paths
-are in holdout.txt.
+are in [holdout.txt](../holdout.txt).
 
     Model            Total archive bytes
     ATG10                      4,569,108
@@ -564,10 +564,9 @@ executable contributed 34,703 of the 47,140 bytes saved over ATG7.
 Excluding it, ATG10 saved 0.47% over ATG7. The additional tables and
 processing cost make ATG10 an opt-in experiment.
 
-ATG11 phrases and long-range recall
-====================================
+## ATG11 phrases and long-range recall
 
-Use --v11 to combine ATG10's three phrase levels with ATG9's dictionary.
+Use `--v11` to combine ATG10's three phrase levels with ATG9's dictionary.
 When a dictionary copy succeeds, both sides apply any patches first.
 Each restored byte then advances the phrase parser, predictive graph
 and rolling history once. This lets the phrase model use the edited
@@ -578,7 +577,7 @@ Phrase state carries across ordinary coded blocks, including those with
 recall enabled. Raw and grid blocks clear the phrase and literal statistics.
 The graph and long-range dictionary still learn from those blocks.
 
-The built-in --recall benchmark gave these archive sizes in bytes.
+The built-in `--recall` benchmark gave these archive sizes in bytes.
 
     Input          ATG11       ATG10        ATG9        ATG7       xz -6
     exact        524,359     786,024     524,359     785,737     525,040
@@ -593,20 +592,20 @@ ATG11 and ATG10 both used 4,569,108 bytes. Only one file exceeded the
 4 MiB block limit. ATG11 remains opt-in because the dictionary adds up
 to about 18 MiB and an extra scan for matches across blocks.
 
-Stream format
-=============
+## Stream format
 
-The default encoder writes ATG7. Use --v11 for phrases with recall,
---v10 for phrase prediction alone,
---v9 for long-range recall, --v8 for the overlap experiment,
---v6 for ATG6, --v5 or --votes for ATG5, --factor for ATG4, --v3 for
-ATG3, --v2 for ATG2 or --legacy or --plain for ATG1. The decoder reads
+The default encoder writes ATG7. Use `--v11` for phrases with recall,
+`--v10` for phrase prediction alone,
+`--v9` for long-range recall, `--v8` for the overlap experiment,
+`--v6` for ATG6, `--v5` or `--votes` for ATG5, `--factor` for ATG4, `--v3` for
+ATG3, `--v2` for ATG2 or `--legacy` or `--plain` for ATG1. The decoder reads
 all eleven versions. Older decoders need a version they support.
 
 ATG6 through ATG11 follow the four-byte magic with a model byte.
 AT10 and AT11 avoid ambiguity with ATG1 and its first block length.
 The columns below give the encoder option for each byte value.
 
+~~~text
   Magic    0         1                2
   ATG6     --v6      --no-merge       --stats-only
   ATG7     --v7      --fixed          reserved
@@ -614,8 +613,9 @@ The columns below give the encoder option for each byte value.
   ATG9     --v9      reserved         reserved
   AT10     --v10     --single         reserved
   AT11     --v11     reserved         reserved
+~~~
 
-For ATG7 through ATG11, --small changes only where the encoder ends blocks,
+For ATG7 through ATG11, `--small` changes only where the encoder ends blocks,
 so it needs no flag.
 
 Each block has four little-endian uint32 fields followed by the payload.
@@ -627,7 +627,7 @@ A zero original length ends the stream with no further fields. Equal
 lengths indicate a verbatim block with layout 0.
 A shorter payload is arithmetic coded. The layout stores the row width.
 In ATG3 through ATG11, bit 31 marks an ATG2 payload. In ATG4, bit 30 marks
-a factored payload. In ATG5, bit 29 marks a --votes payload. In ATG9
+a factored payload. In ATG5, bit 29 marks a `--votes` payload. In ATG9
 and ATG11, bit 28 enables recall from earlier blocks for this coded block.
 These flags are mutually exclusive. Clear them to read
 the width. Width 0 disables the grid. Positive widths range from 2 through

@@ -1,4 +1,4 @@
-// Experimental lossless byte compressor. See README.txt for the model and format.
+// Experimental lossless byte compressor. See docs/experiments.md for the model and format.
 #include <algorithm>
 #include <array>
 #include <cmath>

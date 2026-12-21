@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 252" width="800" height="252" role="img" aria-labelledby="title description">
+  <title id="title">How three earlier bits help predict the next one</title>
+  <desc id="description">The two ones and the unknown corner form a triangle with half-perimeter 1.707. The zero and the unknown corner form a unit segment with half-perimeter 1.</desc>
+  <style>
+    text {font-family: system-ui, sans-serif; text-anchor: middle; fill: #ecf3ff; font-size: 18px}
+    .label {font-weight: 600}
+    .bit {font-family: monospace; font-size: 22px; font-weight: bold; fill: #102036}
+    .one {fill: #5eead4}
+    .zero {fill: #ffc77a}
+    .target {fill: #edf3ff}
+    .outline {fill: none; stroke: #688099; stroke-width: 2; stroke-dasharray: 5 4}
+    .dim {fill: #354961}
+    .note {fill: #bdcfe3; font-size: 16px}
+  </style>
+  <defs>
+    <g id="corner">
+      <circle class="target" cx="92" cy="92" r="19"/>
+      <text x="92" y="100" class="bit">?</text>
+    </g>
+    <g id="ones">
+      <circle r="19" class="one"/><circle cy="92" r="19" class="one"/>
+      <text class="bit" y="8">1</text><text class="bit" y="100">1</text>
+    </g>
+    <g id="zero">
+      <circle cx="92" r="19" class="zero"/><text class="bit" x="92" y="8">0</text>
+    </g>
+  </defs>
+  <rect width="800" height="252" rx="16" fill="#102036"/>
+  <path d="M267 25V227 M533 25V227" stroke="#354961"/>
+  <g transform="translate(87 78)">
+    <text class="label" x="46" y="-40">Earlier bits</text>
+    <rect class="outline" width="92" height="92"/>
+    <use href="#corner"/><use href="#ones"/><use href="#zero"/>
+    <text class="note" x="46" y="146">Predict the corner</text>
+  </g>
+  <g transform="translate(354 78)">
+    <text class="label one" x="46" y="-40">Support for 1</text>
+    <path d="M0 0V92H92Z" fill="#164b52" stroke="#5eead4" stroke-width="4"/>
+    <path class="outline" d="M0 0H92V92"/>
+    <use href="#corner"/><use href="#ones"/><circle cx="92" r="7" class="dim"/>
+    <text class="note" x="46" y="146">Half-perimeter ≈ 1.707</text>
+  </g>
+  <g transform="translate(621 78)">
+    <text class="label zero" x="46" y="-40">Support for 0</text>
+    <path d="M92 0V92" stroke="#ffc77a" stroke-width="5"/>
+    <path class="outline" d="M92 0H0V92H92"/>
+    <use href="#corner"/><use href="#zero"/>
+    <circle r="7" class="dim"/><circle cy="92" r="7" class="dim"/>
+    <text class="note" x="46" y="146">Half-perimeter = 1</text>
+  </g>
+</svg>

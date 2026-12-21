@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="190" viewBox="0 0 800 190" role="img" aria-labelledby="title description">
+  <title id="title">Copying an earlier record with one change</title>
+  <desc id="description">The same request prefix retrieves a stored continuation. A single byte patch changes status 200 to 204.</desc>
+  <style>
+    text {font-family: system-ui, sans-serif; fill: #ecf3ff; font-size: 17px}
+    .bytes {font: bold 21px monospace}
+    .copy {fill: #5eead4}
+    .patch {fill: #ffc77a}
+    .note {fill: #bdcfe3; text-anchor: middle; font-size: 16px}
+    .row {fill: #1d344f}
+  </style>
+  <rect width="800" height="190" rx="16" fill="#102036"/>
+  <text x="32" y="61">Earlier block</text>
+  <text x="32" y="159">Later block</text>
+  <g transform="translate(184 0)">
+    <text class="note" x="72" y="26">Lookup key</text>
+    <text class="note" x="277" y="26">Copied bytes</text>
+    <text class="note" x="492" y="26">One edit</text>
+    <rect class="row" y="36" width="144" height="38" rx="6"/>
+    <rect class="row" y="134" width="144" height="38" rx="6"/>
+    <rect y="36" x="153" width="248" height="38" rx="6" fill="#164b52"/>
+    <rect y="134" x="153" width="248" height="38" rx="6" fill="#164b52"/>
+    <rect y="36" x="460" width="64" height="38" rx="6" class="row"/>
+    <rect y="134" x="460" width="64" height="38" rx="6" fill="#523b28"/>
+    <g text-anchor="middle">
+      <text class="bytes" x="72" y="62">request␣</text>
+      <text class="bytes" x="72" y="160">request␣</text>
+      <text class="bytes copy" x="277" y="62">id=42 status=20</text>
+      <text class="bytes copy" x="277" y="160">id=42 status=20</text>
+      <text class="bytes" x="492" y="62">0</text>
+      <text class="bytes patch" x="492" y="160">4</text>
+    </g>
+    <path d="M72 80V125" stroke="#bdcfe3" stroke-width="2" stroke-dasharray="4 4"/>
+    <path d="M277 81V123m-7-7 7 7 7-7" fill="none" stroke="#5eead4" stroke-width="3"/>
+    <path d="M492 81V123m-7-7 7 7 7-7" fill="none" stroke="#ffc77a" stroke-width="3"/>
+  </g>
+</svg>
