@@ -1,37 +1,27 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="800" height="190" viewBox="0 0 800 190" role="img" aria-labelledby="title description">
-  <title id="title">Copying an earlier record with one change</title>
-  <desc id="description">The same request prefix retrieves a stored continuation. A single byte patch changes status 200 to 204.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="224" viewBox="0 0 800 224" role="img" aria-labelledby="title description">
+  <title id="title">Copy the full record suffix, then patch one byte</title>
+  <desc id="description">The eight bytes of "request " identify a stored sixteen-byte continuation, "id=42 status=200". The decoder copies all sixteen bytes, then changes the final 0 to 4.</desc>
   <style>
-    text {font-family: system-ui, sans-serif; fill: #ecf3ff; font-size: 17px}
-    .bytes {font: bold 21px monospace}
+    text {font: 19px system-ui, sans-serif; fill: #ecf3ff}
+    .record {font: bold 29px monospace}
+    .key {fill: #bdcfe3}
     .copy {fill: #5eead4}
-    .patch {fill: #ffc77a}
-    .note {fill: #bdcfe3; text-anchor: middle; font-size: 16px}
-    .row {fill: #1d344f}
+    .edit {fill: #ffc77a}
   </style>
-  <rect width="800" height="190" rx="16" fill="#102036"/>
-  <text x="32" y="61">Earlier block</text>
-  <text x="32" y="159">Later block</text>
-  <g transform="translate(184 0)">
-    <text class="note" x="72" y="26">Lookup key</text>
-    <text class="note" x="277" y="26">Copied bytes</text>
-    <text class="note" x="492" y="26">One edit</text>
-    <rect class="row" y="36" width="144" height="38" rx="6"/>
-    <rect class="row" y="134" width="144" height="38" rx="6"/>
-    <rect y="36" x="153" width="248" height="38" rx="6" fill="#164b52"/>
-    <rect y="134" x="153" width="248" height="38" rx="6" fill="#164b52"/>
-    <rect y="36" x="460" width="64" height="38" rx="6" class="row"/>
-    <rect y="134" x="460" width="64" height="38" rx="6" fill="#523b28"/>
-    <g text-anchor="middle">
-      <text class="bytes" x="72" y="62">request␣</text>
-      <text class="bytes" x="72" y="160">request␣</text>
-      <text class="bytes copy" x="277" y="62">id=42 status=20</text>
-      <text class="bytes copy" x="277" y="160">id=42 status=20</text>
-      <text class="bytes" x="492" y="62">0</text>
-      <text class="bytes patch" x="492" y="160">4</text>
-    </g>
-    <path d="M72 80V125" stroke="#bdcfe3" stroke-width="2" stroke-dasharray="4 4"/>
-    <path d="M277 81V123m-7-7 7 7 7-7" fill="none" stroke="#5eead4" stroke-width="3"/>
-    <path d="M492 81V123m-7-7 7 7 7-7" fill="none" stroke="#ffc77a" stroke-width="3"/>
+  <rect width="800" height="224" rx="16" fill="#102036"/>
+  <g text-anchor="middle">
+    <text class="key" x="288" y="36">8-byte key</text>
+    <text class="copy" x="528" y="36">16 bytes copied</text>
   </g>
+  <path d="M208 55v-7h160v7" fill="none" stroke="#bdcfe3" stroke-width="2"/>
+  <path d="M372 55v-7h316v7" fill="none" stroke="#5eead4" stroke-width="2"/>
+  <text x="28" y="92">Earlier block</text>
+  <text x="28" y="190">Later block</text>
+  <rect x="196" y="62" width="504" height="44" rx="7" fill="#1d344f"/>
+  <rect x="196" y="160" width="504" height="44" rx="7" fill="#1d344f"/>
+  <rect x="666" y="163" width="24" height="38" rx="5" fill="#523b28"/>
+  <text class="record key" x="208" y="94" textLength="480" lengthAdjust="spacingAndGlyphs">request <tspan class="copy">id=42 status=200</tspan></text>
+  <path d="M678 111v42m-7-7 7 7 7-7" fill="none" stroke="#ffc77a" stroke-width="3"/>
+  <text class="edit" text-anchor="end" x="656" y="139">Patch the last byte</text>
+  <text class="record key" x="208" y="192" textLength="480" lengthAdjust="spacingAndGlyphs">request <tspan class="copy">id=42 status=20</tspan><tspan class="edit">4</tspan></text>
 </svg>

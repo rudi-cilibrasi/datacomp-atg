@@ -51,11 +51,12 @@ ATG11 learns short phrases and then sequences of those phrases. It also keeps
 a dictionary across 4 MiB blocks. When a familiar prefix reappears, the
 decoder can look up what followed it last time.
 
-![After the same request prefix, the decoder copies an earlier log entry and changes the last digit of status 200 to make 204.](docs/recall.svg)
+![The decoder uses the request prefix to copy id=42 status=200, then changes the last digit to produce id=42 status=204.](docs/recall.svg)
 
-Here, only the last digit changed. The encoder can request a copy and send
-one correction. Both sides then learn from the corrected text. The dictionary
-uses up to about 18 MiB of extra memory and can forget old entries.
+Here, the lookup key is `request` plus the space after it. The decoder copies
+all 16 bytes of `id=42 status=200`, then changes the final `0` to `4`.
+Both sides learn from the corrected text. The dictionary uses up to about
+18 MiB of extra memory and can forget old entries.
 
 ## How small are the archives?
 
