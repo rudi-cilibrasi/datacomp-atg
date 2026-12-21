@@ -6,12 +6,15 @@ atg: atg.cpp
 probe: probe.cpp atg.cpp
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(LDFLAGS) -o $@
 
+distance: distance.cpp atg.cpp
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(LDFLAGS) -o $@
+
 .PHONY: test bench clean
-test: atg probe
+test: atg probe distance
 	python3 test.py
 
 bench: atg
 	python3 bench.py
 
 clean:
-	$(RM) atg probe
+	$(RM) atg probe distance

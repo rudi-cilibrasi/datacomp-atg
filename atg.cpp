@@ -817,6 +817,9 @@ struct Orientation {
 // patch lists and the ATG4 payloads always use the ordinary coder.
 bool probe_literal(Coder &coder, bool bit, unsigned p);
 #endif
+#ifdef ATG_DISTANCE
+void observe_prediction(unsigned shift, const int *x, unsigned p, bool bit);
+#endif
 
 // ATG3 combines local bit relations with statistics from past byte contexts.
 // A positive input favors zero. Weights adapt separately for each bit and
@@ -933,6 +936,9 @@ struct Mixer {
 #endif
         }
 
+#ifdef ATG_DISTANCE
+        observe_prediction(shift, x, p, bit);
+#endif
         // Train the shared mixer on its original placement in every trial.
         int error = (bit ? 0 : 65536) - p;
         auto update = [&](Weights &row, int rate) {
@@ -1535,6 +1541,9 @@ void decompress(FILE *in, FILE *out) {
         read_bytes(in, &history, 1);
         if (history >= History::reset) throw Error("unknown ATG6 model");
     }
+#ifdef ATG_DISTANCE
+    if (mixing != Mixing::combined) throw Error("distance expects an ATG11 model 0 archive");
+#endif
     Stream stream(history, mixing);
     while (unsigned n = get32(in)) {
         unsigned size = get32(in), w = get32(in), crc = get32(in);
@@ -1570,13 +1579,13 @@ void decompress(FILE *in, FILE *out) {
                 for (Byte b : data) stream.graph->observe_byte(b);
         }
         if (stream.memory) stream.memory->remember(data);
-        write_bytes(out, data.data(), n);
+        if (out) write_bytes(out, data.data(), n);
     }
     if (getc(in) != EOF) throw Error("trailing data");
     if (ferror(in)) throw Error("read failed");
 }
 
-#ifndef ATG_PROBE
+#if !defined(ATG_PROBE) && !defined(ATG_DISTANCE)
 int main(int argc, char **argv) {
     bool encode = argc > 1 && !strcmp(argv[1], "c");
     Mode mode = Mode::aligned;

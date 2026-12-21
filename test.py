@@ -1,5 +1,6 @@
 """End-to-end tests for the ATG stream versions."""
 
+import math
 import os
 from pathlib import Path
 import random
@@ -9,7 +10,7 @@ import tempfile
 import unittest
 import zlib
 
-from bench import PROBE, low_rank_grid, probe_examples, probe_sizes
+from bench import DISTANCE, PROBE, distance_results, low_rank_grid, probe_examples, probe_sizes
 
 ATG = os.environ.get("ATG", str(Path(__file__).with_name("atg").resolve()))
 BLOCK = 256 * 1024
@@ -27,6 +28,56 @@ def run(*args, data=b"", success=True):
     elif result.returncode != 1 or not result.stderr:
         raise AssertionError(f"expected clean failure, got {result.returncode}: {result.stderr!r}")
     return result.stdout
+
+
+class DistanceTests(unittest.TestCase):
+    def measure(self, archive, *options):
+        output = subprocess.check_output([os.environ.get("DISTANCE", DISTANCE), *options], input=archive)
+        return distance_results(output.decode())
+
+    def test_complementary_signals(self):
+        # Independently score the second window one bit at a time. The
+        # individual ranking picks two copies of A. The other rules pick A,B.
+        rows = self.measure(b"", "256", "--demo")
+        self.assertEqual(rows["seen"]["scored"], 2048)
+        self.assertEqual(rows["seen"]["coin"], 2048)
+        for rule in ("top", "disagree", "distance", "tree", "joint"):
+            counts = {}
+            bits = 0
+            for i in range(512):
+                a, b = i % 4 != 0, i // 4 % 8 == 0
+                key = (a, a if rule == "top" else b)
+                c = counts.setdefault(key, [0, 0])
+                bit = a != b
+                if i >= 256:
+                    bits -= math.log2((c[bit] + .5) / (sum(c) + 1))
+                c[bit] += 1
+            self.assertAlmostEqual(rows[rule][rule], 8 * bits, places=5)
+            mixed = -math.log2((2**-bits + 2**-256) / 2)
+            self.assertAlmostEqual(rows[rule]["mixture"], 8 * mixed, places=5)
+            self.assertEqual(rows[rule]["wins"], 0 if rule == "top" else 8)
+
+    def test_windows(self):
+        rng = random.Random(42)
+        data = bytes(rng.randrange(16) for _ in range(2500))
+        archive = run("c", "--v11", data=data)
+        for size in (256, 1024, 4096):
+            rows = self.measure(archive, str(size))
+            h = rows["seen"]
+            self.assertGreater(h["seen"], 8 * 1024)
+            self.assertEqual(h["scored"], max(0, h["seen"] - 8 * size))
+            self.assertEqual(h["rounds"], 8 * math.ceil(h["scored"] / (8 * size)))
+            for name, row in rows.items():
+                if name != "seen":
+                    self.assertLessEqual(row["wins"] + row["losses"], row["changed"])
+                    self.assertLessEqual(row["changed"], h["rounds"])
+                    self.assertLessEqual(row["mixture"], h["mixer"] + h["rounds"] + 1e-5)
+        raw = run("c", "--v11", data=rng.randbytes(1000))
+        self.assertEqual(self.measure(raw, "256")["seen"]["seen"], 0)
+        for blob in (archive[:-1], b"AT11\x01" + archive[5:], run("c", data=data)):
+            result = subprocess.run([DISTANCE, "256"], input=blob, capture_output=True)
+            self.assertEqual(result.returncode, 1)
+            self.assertFalse(result.stdout)
 
 
 class ProbeTests(unittest.TestCase):

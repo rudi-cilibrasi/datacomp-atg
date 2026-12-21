@@ -13,6 +13,7 @@ import time
 ROOT = Path(__file__).resolve().parent
 ATG = ROOT / "atg"
 PROBE = ROOT / "probe"
+DISTANCE = ROOT / "distance"
 CODECS = [
     ("orient", [ATG, "c", "--orient"], [ATG, "d"]),
     ("blend", [ATG, "c", "--blend"], [ATG, "d"]),
@@ -151,6 +152,49 @@ def probe_files(files, tile_size):
     print(" ".join(f"{n:9}" for n in totals), "total")
 
 
+def distance_results(output):
+    """Ideal bit costs and counts from the ATG11 decoder diagnostic."""
+    rows = [line.split() for line in output.splitlines()]
+    return {row[0]: dict(zip(row[::2], map(float, row[1::2]))) for row in rows}
+
+
+def distance_files(files, window, folder):
+    rules = ("top", "disagree", "distance", "tree", "joint")
+    totals = {}
+    better = dict.fromkeys(rules, 0)
+    tested = 0
+    packed, restored = folder / "archive", folder / "decoded"
+    print("Ideal bits on future literal bits (lower is better)")
+    print(f"{'scored':>10} {'ATG11':>12}", *(f"{rule:>12}" for rule in rules), "file")
+    for source in files:
+        timed([ATG, "c", "--v11"], source, packed)
+        timed([ATG, "d"], packed, restored)
+        filecmp.clear_cache()
+        if not filecmp.cmp(source, restored, shallow=False):
+            raise SystemExit(f"ATG11 failed to reproduce {source}")
+        with packed.open("rb") as stream:
+            output = subprocess.check_output([DISTANCE, str(window)], stdin=stream, text=True)
+        rows = distance_results(output)
+        header = rows["seen"]
+        tested += header["scored"] > 0
+        for name, row in rows.items():
+            total = totals.setdefault(name, {})
+            for key, value in row.items():
+                total[key] = total.get(key, 0) + value
+        for rule in rules:
+            better[rule] += rows[rule][rule] < rows["top"]["top"]
+        print(f"{header['scored']:10.0f} {header['mixer']:12.1f}",
+              *(f"{rows[r][r]:12.1f}" for r in rules), source.name, flush=True)
+    h = totals["seen"]
+    print(f"{tested} files scored, {h['scored']:.0f} bits in {h['rounds']:.0f} bit-plane windows")
+    print(f"ATG11 alone {h['mixer']:.1f} bits, ATG11 mixed with fair coin {h['coin']:.1f} bits")
+    print("rule         pair bits   with ATG11    changed       wins     losses  files beating top")
+    for rule in rules:
+        r = totals[rule]
+        print(f"{rule:9} {r[rule]:12.1f} {r['mixture']:12.1f} {r['changed']:10.0f}"
+              f" {r['wins']:10.0f} {r['losses']:10.0f} {better[rule]:9}")
+
+
 def factor_usage(path):
     """Count selected factor blocks after a successful round trip."""
     used = total = 0
@@ -174,6 +218,8 @@ def timed(command, source, target):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     group = parser.add_mutually_exclusive_group()
+    group.add_argument("--distance", type=int, choices=(256, 1024, 4096),
+                       help="score predictor pairs on future windows of ATG11 literals")
     group.add_argument("--probe", type=int, choices=(1024, 4096, 16384),
                        help="price local factorization of ATG11 literals (build with make probe)")
     group.add_argument("--orientation", action="store_true",
@@ -196,6 +242,10 @@ def main():
             parser.error("empty input manifest")
     with tempfile.TemporaryDirectory() as temp:
         folder = Path(temp)
+        if args.distance:
+            if not DISTANCE.exists() or not ATG.exists():
+                parser.error("build both tools with make atg distance")
+            return distance_files(args.files or examples(folder), args.distance, folder)
         if args.probe:
             if not PROBE.exists():
                 parser.error("build the diagnostic with make probe")

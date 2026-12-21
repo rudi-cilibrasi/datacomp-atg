@@ -11,7 +11,7 @@ experiments you can still reproduce with the same executable.
 | Geometry | [First two models](#geometry-and-the-first-two-models) · [Selection](#atg3-model-selection) · [Factorization](#atg4-whole-block-experiment) · [Alignment](#atg5-alignment-of-recurring-byte-sequences) |
 | Prediction | [Graph](#atg6-prediction-across-blocks) · [Mixer](#atg7-hierarchical-mixing-and-learned-geometry) · [Overlap](#atg8-experiment-with-predictor-overlap) |
 | Long-range patterns | [Recall](#atg9-long-range-associative-memory) · [Phrases](#atg10-hierarchical-phrase-prediction) · [Combined model](#atg11-phrases-and-long-range-recall) |
-| Learning geometry | [Diagonal placement and controls](#learning-the-diagonal) |
+| Learning geometry | [Diagonal placement](#learning-the-diagonal) · [Information distance](#information-distance-between-predictors) |
 | Local structure | [Factoring prediction errors](#factoring-prediction-errors) |
 | Compatibility | [Stream format](#stream-format) |
 
@@ -658,6 +658,103 @@ little reason to prefer the half-perimeter formula. On `/usr/bin/make`,
 median encoding time across six local runs rose from 279 ms with `--v11`
 to 378 ms with `--orient`. Decoding rose from 281 ms to 397 ms. These
 models remain opt-in.
+
+## Information distance between predictors
+
+If two predictors say nearly the same thing, should we keep the weaker
+one or replace it with a more independent signal? The [distance
+diagnostic](../distance.cpp) tests that decision on future bits while
+decoding ordinary ATG11 archives. It leaves the compressor unchanged.
+
+    make atg distance
+    ./distance 1024 --demo
+    ./atg c --v11 input.bin | ./distance 1024
+    python3 bench.py --distance 1024 --manifest holdout.txt --manifest orientation.txt
+
+The demo supplies a strong signal twice and a weaker independent signal.
+The target is the XOR of the two distinct signals. The individual ranking
+picks the duplicate. The distance rule recovers the complementary pair.
+
+### How the test works
+
+The diagnostic observes ATG8's eight count-based predictions and the
+three phrase predictions before each literal bit updates their counts.
+It groups their log odds into five symbols, from strongly favoring one
+through neutral to strongly favoring zero. The boundaries for strong
+evidence are ±1 bit of log odds.
+
+Each bit position has its own sequence of windows. After 256, 1,024 or
+4,096 literals, freeze the choice of two signals for the next window.
+Repeat using only the most recent complete window for selection. The
+first window trains the rules. The final partial window is scored if
+there was a complete training window. Copies, raw blocks and grid blocks
+do not supply observations.
+
+For a sequence of symbols X, C(X) is its ideal sequential coding cost
+with an initial half count per symbol (the Krichevsky–Trofimov estimator).
+C(X given Y) uses a separate count table for each symbol of Y. The
+dissimilarity is inspired by normalized compression distance.
+
+    d(X,Y) = min(1, max(C(X given Y), C(Y given X)) / max(C(X), C(Y)))
+
+The calculation measures redundancy in these quantized signals. It uses
+conditional counts directly and makes no metric guarantee. The tree
+joins the nearest clusters using average pairwise distance and records
+the height where each pair of signals first shares a cluster.
+
+All rules start with the signal that best compressed the target bits
+in the training window. A signal's gain is the number of bits it saved
+over unconditional coding. The rules differ in how they choose a partner.
+
+| Rule | Partner selection |
+| --- | --- |
+| top | Highest remaining individual gain |
+| disagree | Discount positive gain by multiplying it by the fraction of unequal symbols |
+| distance | Multiply positive gain by information distance from the first signal |
+| tree | Multiply positive gain by the pair's merge height |
+| joint | Lowest training cost for the target conditioned on the pair |
+
+Each pair predicts the target with a binary half-count model for each
+combination of symbols. It starts with the training counts and updates
+after every observed test bit. The report counts changed choices, wins
+and losses against `top` per bit position and window.
+
+### What the distances predicted
+
+The table gives **ideal cost in bits** for the next windows on the same
+29 files. Two files used raw storage throughout, leaving 27 scored files.
+Window sizes have different warm-up lengths, so compare within each row.
+
+| Literals | Top | Disagree | Distance | Tree | Joint |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 256 | 61,193,669 | 61,333,403 | 61,117,206 | **61,115,046** | 61,662,428 |
+| 1,024 | 60,007,379 | 60,069,506 | **59,833,679** | 59,851,162 | 59,990,650 |
+| 4,096 | 59,714,980 | 59,696,088 | 59,486,570 | 59,509,059 | **59,464,747** |
+
+At 1,024 literals, distance beat individual ranking on 24 of 27 files
+and saved 0.29% across the pair models. Python and Perl executables
+contributed about 72% of that gain. The hierarchy had no consistent
+advantage over direct distances.
+
+### Does it help the full mixer?
+
+The diagnostic also tests a Bayesian mixture of each pair with the live
+ATG11 probability. Both start with equal weight in each bit position and
+window. After each bit, weights follow the likelihood of the observations
+so far. A control replaces the pair with a fair coin that always predicts
+both bits with probability 1/2.
+
+| Literals | ATG11 alone | With top pair | With distance pair | With fair coin |
+| ---: | ---: | ---: | ---: | ---: |
+| 256 | **50,835,205** | 51,002,528 | 51,002,118 | 50,946,404 |
+| 1,024 | 50,742,516 | 50,693,297 | 50,693,384 | **50,668,606** |
+| 4,096 | 50,422,799 | 50,316,421 | 50,316,563 | **50,313,816** |
+
+Only two PDFs and a gzip file improved with the fair coin at 1,024
+literals. This agrees with the [verbatim bypass experiment](#factoring-prediction-errors).
+Distance helped pick a pair in isolation. The results give little reason
+to add that pair to ATG11. These estimates omit other coding decisions,
+headers and arithmetic rounding, so they cannot be read as archive sizes.
 
 ## Factoring prediction errors
 
