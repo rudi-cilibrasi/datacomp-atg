@@ -1,0 +1,12 @@
+/usr/bin/make
+/usr/bin/grep
+/usr/bin/zip
+/usr/bin/perl
+/usr/lib/python3.12/argparse.py
+/usr/lib/python3.12/inspect.py
+/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf
+/usr/share/doc/fonts-texgyre/qag-info.pdf
+/usr/share/vim/vim91/doc/editing.txt
+/usr/share/vim/vim91/doc/pattern.txt
+/usr/share/iso-codes/json/iso_3166-2.json
+/usr/share/doc/bash/changelog.Debian.gz

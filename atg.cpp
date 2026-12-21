@@ -605,8 +605,10 @@ struct Graph {
                 nodes.push_back(clone);
             }
         }
-        from.counts.learn(bit);
-        current = edge;
+        // A snapshot used by the probe may have lost the constructor's
+        // spare capacity. Reacquire the node after a possible reallocation.
+        nodes[current].counts.learn(bit);
+        current = nodes[current].next[bit];
     }
 
     void observe_byte(Byte byte) {
@@ -652,12 +654,24 @@ struct LearnedSquare {
             if (data[i] == data[i - distances[k]]) ++score[prev][k];
     }
 
-    Counts *features(int *x, unsigned shift, unsigned prefix, Byte prev) {
+    static unsigned pair_key(Byte prev, unsigned site, unsigned prefix) {
+        return (unsigned(prev) << 16) | (site << 8) | prefix;
+    }
+
+    // Alternate placements may consult the diagonal table but must not
+    // evict the primary placement's counts on a hash collision.
+    int alternate(unsigned j, Byte prev, unsigned prefix) const {
+        unsigned key = pair_key(prev, sites[j], prefix);
+        const Slot &slot = pairs[(key * 2654435761u) >> 14];
+        return slot.key == key ? evidence(slot.counts) : 0;
+    }
+
+    Counts *features(int *x, unsigned shift, unsigned prefix, Byte prev, const int *cost) {
         if (!mask) return nullptr;
-        square_features(x, sites, &mask, 1, shift, prefix, hull);
+        square_features(x, sites, &mask, 1, shift, prefix, cost);
         // Learn the next bit given the previous byte, the byte at the
         // chosen diagonal and the prefix decoded so far.
-        unsigned key = (unsigned(prev) << 16) | (sites[0] << 8) | prefix;
+        unsigned key = pair_key(prev, sites[0], prefix);
         Counts &pair = pairs[(key * 2654435761u) >> 14].lookup(key);
         x[2] = evidence(pair);
         return &pair;
@@ -665,10 +679,18 @@ struct LearnedSquare {
 };
 
 enum class Mixing {
-    legacy, fixed, learned, geometry, independent, calibrated, recall, phrases, single, combined
+    legacy, fixed, learned, geometry, independent, calibrated, recall, phrases, single, combined,
+    orient, blend, weighted, weighted_fixed
 };
 
 constexpr Mixing models8[] = {Mixing::geometry, Mixing::independent, Mixing::calibrated};
+constexpr Mixing models11[] = {
+    Mixing::combined, Mixing::orient, Mixing::blend, Mixing::weighted, Mixing::weighted_fixed
+};
+
+bool is_atg11(Mixing mixing) {
+    return std::find(std::begin(models11), std::end(models11), mixing) != std::end(models11);
+}
 
 bool is_atg8(Mixing mixing) {
     return mixing == Mixing::geometry || mixing == Mixing::independent || mixing == Mixing::calibrated;
@@ -753,6 +775,49 @@ struct Calibration {
     }
 };
 
+// The three placements put the first, second or third reference on the
+// diagonal (mask bits 4, 2 and 1). A square's only asymmetric case is a
+// single supporting reference. The linear control adds individual votes
+// with the same diagonal/side ratio and the same maximum score.
+constexpr int rotations[][8] = {
+    {0, 1000, 1414, 1707, 1000, 1707, 1707, 2000},
+    {0, 1414, 1000, 1707, 1000, 1707, 1707, 2000}
+};
+constexpr int weighted_votes[][8] = {
+    {0, 586, 586, 1172, 828, 1414, 1414, 2000},
+    {0, 586, 828, 1414, 586, 1172, 1414, 2000},
+    {0, 828, 586, 1414, 586, 1414, 1172, 2000}
+};
+
+struct Orientation {
+    unsigned weight[3] = {scale / 2, scale / 4, scale / 4};
+
+    bool code(Coder &coder, bool bit, const unsigned p[3], bool adapt) {
+        uint64_t total = 0;
+        for (unsigned j = 0; j < 3; ++j) total += uint64_t(weight[j]) * p[j];
+        bit = coder.code(bit, (total + scale / 2) / scale);
+        if (!adapt) return bit;
+
+        // Multiplying by the observed likelihood is equivalent to paying
+        // -log2(likelihood) bits. Share 1/256 back to the prior so a
+        // placement can recover when the file changes.
+        if (bit) total = uint64_t(scale) * scale - total;
+        for (unsigned j = 1; j < 3; ++j) {
+            unsigned likelihood = bit ? scale - p[j] : p[j];
+            unsigned post = (uint64_t(weight[j]) * likelihood * scale + total / 2) / total;
+            weight[j] = (255 * post + scale / 4 + 128) / 256;
+        }
+        weight[0] = scale - weight[1] - weight[2];
+        return bit;
+    }
+};
+
+#ifdef ATG_PROBE
+// Only the diagnostic build intercepts ATG11 literal bits. Copy flags,
+// patch lists and the ATG4 payloads always use the ordinary coder.
+bool probe_literal(Coder &coder, bool bit, unsigned p);
+#endif
+
 // ATG3 combines local bit relations with statistics from past byte contexts.
 // A positive input favors zero. Weights adapt separately for each bit and
 // for how much evidence the longer contexts have accumulated.
@@ -763,15 +828,19 @@ struct Mixer {
     using Weights = std::array<int, features>;
     Weights weights[8][16]{};
     std::vector<Weights> local;
+    std::vector<Orientation> orientations;
+    Mixing mixing;
     std::optional<LearnedSquare> square;
     std::vector<Counts> spaced;
     std::vector<Slot> triples;
 
-    Mixer(bool enabled, Mixing mixing) {
+    Mixer(bool enabled, Mixing mixing) : mixing(mixing) {
         if (!enabled) return;
         if (mixing != Mixing::legacy) local.resize(256 * 8);
         if (is_atg8(mixing)) calibration.emplace(mixing);
-        if (mixing == Mixing::phrases || mixing == Mixing::combined)
+        if (mixing == Mixing::orient || mixing == Mixing::blend || mixing == Mixing::weighted)
+            orientations.resize(256 * 8);
+        if (mixing == Mixing::phrases || is_atg11(mixing))
             phrases.levels.resize(Phrases::max_levels);
         if (mixing == Mixing::single) phrases.levels.resize(1);
         if (mixing != Mixing::legacy && mixing != Mixing::fixed) square.emplace();
@@ -808,15 +877,17 @@ struct Mixer {
         // A rejected copy can still have the right high bits.
         if (hint >= 0) x[15] = (hint >> shift) & 1 ? -32 : 32;
 
-        if (links.cost) {
-            links.copies.features(x + 16, shift, prefix, links.cost);
-            links.suffixes.features(x + 24, shift, prefix, links.cost);
+        bool additive = mixing == Mixing::weighted || mixing == Mixing::weighted_fixed;
+        const int *cost = additive ? weighted_votes[0] : links.cost;
+        if (cost) {
+            links.copies.features(x + 16, shift, prefix, cost);
+            links.suffixes.features(x + 24, shift, prefix, cost);
         }
         unsigned state = (prev.zero + prev.one != 0) + 2 * (pair.zero + pair.one != 0)
                        + 4 * (triple.zero + triple.one != 0) + 8 * (pair.zero && pair.one);
         auto &w = weights[shift][state];
         if (graph) x[32] = graph->prediction();
-        Counts *diagonal = square ? square->features(x + 33, shift, prefix, history & 255) : nullptr;
+        Counts *diagonal = square ? square->features(x + 33, shift, prefix, history & 255, cost) : nullptr;
         unsigned context = (history & 255) * 8 + shift;
         auto &levels = phrases.levels;
         Counts *phrase[Phrases::max_levels];
@@ -833,10 +904,36 @@ struct Mixer {
         for (int j = 0; j < inputs; ++j) dot += w[j] * x[j];
         if (v)
             for (int j = 0; j < inputs; ++j) dot += (*v)[j] * x[j];
-        unsigned index = 1024 + std::clamp<int64_t>(dot / 16384, -1024, 1024);
+        auto index_of = [](int64_t score) {
+            return 1024 + std::clamp<int64_t>(score / 16384, -1024, 1024);
+        };
+        unsigned index = index_of(dot);
         int p = tables.probability[index];
-        bit = calibration ? calibration->code(coder, bit, context, x, index) : coder.code(bit, p);
+        if (!orientations.empty()) {
+            unsigned prob[3] = {unsigned(p)};
+            for (unsigned j = 1; j < 3; ++j) {
+                const int *alt = additive ? weighted_votes[j] : rotations[j-1];
+                int y[features];
+                links.copies.features(y + 16, shift, prefix, alt);
+                links.suffixes.features(y + 24, shift, prefix, alt);
+                y[32] = x[32]; // Graph prediction is unchanged.
+                square_features(y + 33, square->sites, &square->mask, 1, shift, prefix, alt);
+                y[35] = square->mask & (4u >> j) ? square->alternate(j, history & 255, prefix) : x[35];
+                int64_t score = dot;
+                for (int h = 16; h < 36; ++h)
+                    score += (w[h] + (*v)[h]) * (y[h] - x[h]);
+                prob[j] = tables.probability[index_of(score)];
+            }
+            bit = orientations[context].code(coder, bit, prob, mixing != Mixing::blend);
+        } else {
+#ifdef ATG_PROBE
+            bit = probe_literal(coder, bit, p);
+#else
+            bit = calibration ? calibration->code(coder, bit, context, x, index) : coder.code(bit, p);
+#endif
+        }
 
+        // Train the shared mixer on its original placement in every trial.
         int error = (bit ? 0 : 65536) - p;
         auto update = [&](Weights &row, int rate) {
             for (int j = 0; j < inputs; ++j)
@@ -1019,9 +1116,9 @@ struct Stream {
     std::optional<Memory> memory;
     Mixing mixing;
     Stream(History history, Mixing mixing) : mixing(mixing) {
-        if (mixing == Mixing::recall || mixing == Mixing::combined) memory.emplace();
         if (history == History::merged || history == History::frozen)
             graph.emplace(history == History::merged);
+        if (mixing == Mixing::recall || is_atg11(mixing)) memory.emplace();
     }
 };
 
@@ -1228,7 +1325,9 @@ Byte center(Byte value, Byte row, Byte col, Byte origin, int kind, bool decoding
     return Byte(decoding ? value + offset : value - offset);
 }
 
-void code(Bytes &data, Bytes &packed, unsigned w, bool decoding, unsigned kind = 0) {
+// Return the number of terms so the probe can distinguish actual
+// factorization from plain arithmetic coding of the bit planes.
+unsigned code(Bytes &data, Bytes &packed, unsigned w, bool decoding, unsigned kind = 0) {
     Coder coder{packed, decoding};
     kind = coder.literal(kind, 2);
     if (kind > 2) throw Error("invalid factor transform");
@@ -1241,6 +1340,7 @@ void code(Bytes &data, Bytes &packed, unsigned w, bool decoding, unsigned kind =
             body[i] = kind ? center(data[i], data[i-i%w], data[i%w], data[0], kind, false) : data[i];
         }
     }
+    unsigned term_count = 0;
     for (unsigned k = 0; k < 8; ++k) {
         Bytes plane(body.size());
         std::vector<Bytes> terms;
@@ -1250,6 +1350,7 @@ void code(Bytes &data, Bytes &packed, unsigned w, bool decoding, unsigned kind =
         }
         unsigned rank = coder.literal(terms.size(), 5);
         if (rank > std::min({max_rank, rows, w})) throw Error("invalid factor rank");
+        term_count += rank;
         if (decoding) terms.resize(rank, Bytes(w + rows));
         for (auto &term : terms)
             for (Byte &x : term) x = coder.literal(x, 1);
@@ -1270,7 +1371,7 @@ void code(Bytes &data, Bytes &packed, unsigned w, bool decoding, unsigned kind =
         }
     }
     coder.finish();
-    if (!decoding) return;
+    if (!decoding) return term_count;
     for (unsigned i = 0; i < body.size(); ++i) {
         if (i >= n || (kind && (i < w || i % w == 0))) {
             if (body[i]) throw Error("invalid factor padding");
@@ -1278,6 +1379,7 @@ void code(Bytes &data, Bytes &packed, unsigned w, bool decoding, unsigned kind =
             data[i] = kind ? center(body[i], data[i-i%w], data[i%w], data[0], kind, true) : body[i];
         }
     }
+    return term_count;
 }
 
 void try_block(Bytes &data, Layout grid, Bytes &packed, uint32_t &descriptor) {
@@ -1348,11 +1450,12 @@ void compress(FILE *in, FILE *out, Mode mode, bool factors, History history,
     if (modern) magic = v8 ? "ATG8" : "ATG7";
     if (mixing == Mixing::recall) magic = "ATG9";
     if (mixing == Mixing::phrases || mixing == Mixing::single) magic = "AT10";
-    if (mixing == Mixing::combined) magic = "AT11";
+    if (is_atg11(mixing)) magic = "AT11";
     write_bytes(out, magic, 4);
     if (modern) {
         Byte model = mixing == Mixing::fixed || mixing == Mixing::single;
         if (v8) model = std::find(std::begin(models8), std::end(models8), mixing) - models8;
+        if (is_atg11(mixing)) model = std::find(std::begin(models11), std::end(models11), mixing) - models11;
         write_bytes(out, &model, 1);
     } else if (persistent) write_bytes(out, &history, 1);
     Bytes data(capacity);
@@ -1422,7 +1525,7 @@ void decompress(FILE *in, FILE *out) {
         history = History::merged;
         Byte model;
         read_bytes(in, &model, 1);
-        if (v11 && model == 0) mixing = Mixing::combined;
+        if (v11 && model < std::size(models11)) mixing = models11[model];
         else if (v10 && model < 2) mixing = model ? Mixing::single : Mixing::phrases;
         else if (v9 && model == 0) mixing = Mixing::recall;
         else if (v8 && model < std::size(models8)) mixing = models8[model];
@@ -1473,6 +1576,7 @@ void decompress(FILE *in, FILE *out) {
     if (ferror(in)) throw Error("read failed");
 }
 
+#ifndef ATG_PROBE
 int main(int argc, char **argv) {
     bool encode = argc > 1 && !strcmp(argv[1], "c");
     Mode mode = Mode::aligned;
@@ -1503,6 +1607,10 @@ int main(int argc, char **argv) {
         else if (!strcmp(opt, "--no-merge")) history = History::frozen;
         else if (!strcmp(opt, "--v6")) history = History::merged;
         else if (!strcmp(opt, "--v11")) { history = History::merged; mixing = Mixing::combined; }
+        else if (!strcmp(opt, "--orient")) { history = History::merged; mixing = Mixing::orient; }
+        else if (!strcmp(opt, "--blend")) { history = History::merged; mixing = Mixing::blend; }
+        else if (!strcmp(opt, "--weighted")) { history = History::merged; mixing = Mixing::weighted; }
+        else if (!strcmp(opt, "--weighted-fixed")) { history = History::merged; mixing = Mixing::weighted_fixed; }
         else if (!strcmp(opt, "--v10")) { history = History::merged; mixing = Mixing::phrases; }
         else if (!strcmp(opt, "--single")) { history = History::merged; mixing = Mixing::single; }
         else if (!strcmp(opt, "--v9")) { history = History::merged; mixing = Mixing::recall; }
@@ -1528,6 +1636,8 @@ int main(int argc, char **argv) {
                 "Use - or omit paths for stdin/stdout. Output must be new.\n"
                 "Default is ATG7 (--v7). --fixed disables its learned square.\n"
                 "--v11 combines ATG10 phrase prediction with ATG9 cross-block copies.\n"
+                "--orient learns diagonal placements in ATG11. --blend fixes their weights.\n"
+                "--weighted uses additive votes. --weighted-fixed keeps the original placement.\n"
                 "--v10 learns phrases at three levels. --single uses one level.\n"
                 "--v9 adds cross-block copies from an associative dictionary.\n"
                 "--v8 learns predictor overlap. --independent assumes independent hits.\n"
@@ -1566,3 +1676,4 @@ int main(int argc, char **argv) {
         return 1;
     }
 }
+#endif

@@ -43,7 +43,8 @@ Even a wrong guess decodes exactly.
 
 This scoring rule borrows an idea from
 [Arithmetic tensor geometry](https://github.com/openai/math/tree/main/preprints/Arithmetic-tensor-geometry-December-11-2026).
-Its value for compression is an experimental question.
+We also tried [learning which predictor belongs on the diagonal](docs/experiments.md#learning-the-diagonal).
+It helped a little on ordinary files, though simple weighted votes did just as well overall.
 
 ## What ATG11 adds
 
@@ -87,4 +88,4 @@ The benchmark reports size and elapsed time, then checks every decoded file
 byte for byte. The [17-file manifest](holdout.txt) lists local system paths.
 Use `--ordinary --manifest holdout.txt` if those files are installed.
 
-[Explore the experiments](docs/experiments.md) · [Read the stream format](docs/experiments.md#stream-format)
+[Explore the experiments](docs/experiments.md) · [Factoring prediction errors](docs/experiments.md#factoring-prediction-errors) · [Stream format](docs/experiments.md#stream-format)

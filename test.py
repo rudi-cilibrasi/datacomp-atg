@@ -9,7 +9,7 @@ import tempfile
 import unittest
 import zlib
 
-from bench import low_rank_grid
+from bench import PROBE, low_rank_grid, probe_examples, probe_sizes
 
 ATG = os.environ.get("ATG", str(Path(__file__).with_name("atg").resolve()))
 BLOCK = 256 * 1024
@@ -29,6 +29,60 @@ def run(*args, data=b"", success=True):
     return result.stdout
 
 
+class ProbeTests(unittest.TestCase):
+    def measure(self, data, size=4096):
+        output = subprocess.check_output([os.environ.get("PROBE", PROBE), str(size)], input=data)
+        rows = probe_sizes(output.decode())
+        normal = run("c", "--v11", data=data)
+        self.assertEqual(rows["input"]["ATG11"], len(normal))
+        self.assertEqual(rows["input"]["input"], len(data))
+        for name, row in rows.items():
+            if name == "input":
+                continue
+            self.assertLessEqual(row[name], len(normal))
+            self.assertLessEqual(row["factored"], row["used"])
+            self.assertEqual(row["used"], sum(row["from_" + s] for s in ("direct", "errors", "delta")))
+        return rows
+
+    def test_local_factors(self):
+        with tempfile.TemporaryDirectory() as folder:
+            results = {p.name: self.measure(p.read_bytes()) for p in probe_examples(Path(folder))}
+        self.assertEqual(results["rank-6"]["direct"]["direct"], 817)
+        hidden = results["hidden-rank-6"]
+        self.assertLess(hidden["delta"]["delta"], hidden["direct"]["direct"])
+        self.assertEqual(hidden["combined"]["from_delta"], 1)
+        mixed = results["mixed-rank"]["combined"]
+        self.assertEqual(mixed["factored"], 2)
+        self.assertEqual(mixed["metadata"], 2 + 8 * mixed["used"])
+        self.assertEqual(results["noise"]["combined"]["used"], 0)
+
+    def test_prediction_errors(self):
+        # Invert ATG11's bit guesses at layout width 4 using the bits of
+        # low_rank_grid(16, 16, 3) as the desired mistakes, high bit first.
+        data = bytes.fromhex(
+            "40d130a180a061d8c901d0f051f838b0d032c92bc335c6c2d42829df2ad8"
+            "313dbe8a989a7c1422c282c9d42e9a3dec2ac6ed06e14e12ba51c186330f"
+            "f3d8a15d8663f0731e7d47c895d32edac0c2b64bc9c99f3d9a9abec2c226"
+            "2ee1a1c6405b9a7f3398039ac1239400c22903ed729b9288d798484b23c2"
+            "879328d2d0cec3298651f6ab89bfdf87d0a4c7d8ece4d5cfc1d0c6d88bc4"
+            "899ac581d5cdc2c99e8adc0f000f9d107d51d343341b00c66659d32bf5fa"
+            "3f14d9d135f72cccececd4d9896fc55b61853586436bc5d800ea12cfdcc8"
+            "2e2825d2d929c427d12a28dc33d3ca0c57308a467228c71fc51650e17b41"
+            "c6ec141e6eea5c9ad146d1ddd0c97c8e")
+        result = self.measure(data, 1024)
+        self.assertEqual(result["combined"]["from_errors"], 1)
+        self.assertEqual(result["errors"]["errors"], 145)
+        self.assertEqual(result["planes"]["planes"], 279)
+        self.assertEqual(result["direct"]["direct"], 279)
+
+    def test_probe_boundaries(self):
+        for data in (b"", b"end", b"abcde", b"abc" * 500):
+            self.measure(data)
+        # A repeated block exercises memory recall and a partially filled tile.
+        head = random.Random(17).randbytes(4096)
+        self.measure(head + bytes(LARGE - len(head)) + head + b"end", 16384)
+
+
 class CodecTests(unittest.TestCase):
     def round_trip(self, data, *options):
         packed = run("c", *options, data=data)
@@ -46,7 +100,8 @@ class CodecTests(unittest.TestCase):
                  rng.randbytes(513) * 111, bytes(rng.randrange(5) for _ in range(20000))]
         cases += [rng.randbytes(i) for i in range(2, 12)]
         for data in cases:
-            for mode in [(), ("--v11",), ("--v10",), ("--single",), ("--v9",), ("--v8",), ("--independent",), ("--calibrate",),
+            for mode in [(), ("--orient",), ("--blend",), ("--weighted",), ("--weighted-fixed",), ("--v11",),
+                         ("--v10",), ("--single",), ("--v9",), ("--v8",), ("--independent",), ("--calibrate",),
                          ("--fixed",), ("--v6",), ("--no-merge",), ("--stats-only",),
                          ("--v5",),
                          ("--votes",), ("--v3",), ("--plain",), ("--legacy",),
@@ -304,7 +359,7 @@ class CodecTests(unittest.TestCase):
                                "34645aca4163b18ae60a49a55656530000000000")
         packed = header + source + second
         self.assertEqual(run("d", data=packed), source + tail)
-        for bad in (header[:5] + second, b"AT10" + packed[4:], b"AT11\x01" + packed[5:],
+        for bad in (header[:5] + second, b"AT10" + packed[4:], b"AT11\x05" + packed[5:],
                     packed[:-6], b"AT11"):
             run("d", data=bad, success=False)
         for layout in (GRID | RECALL | 16, 16):
@@ -312,8 +367,44 @@ class CodecTests(unittest.TestCase):
             struct.pack_into("<I", bad, len(header) + len(source) + 8, layout)
             run("d", data=bad, success=False)
 
+    def test_orientation(self):
+        # The placement experiments share the ATG11 block format.
+        data = bytes((i % 5 + (i // 7)**2 + i // 11) % 8 for i in range(65))
+        payloads = set()
+        options = ("--v11", "--orient", "--blend", "--weighted", "--weighted-fixed")
+        for model, option in enumerate(options):
+            packed = self.round_trip(data, option)
+            self.assertEqual(packed[:5], b"AT11" + bytes([model]))
+            self.assertEqual(packed, run("c", option, "--small", data=data))
+            self.assertNotIn(packed[21:], payloads)
+            payloads.add(packed[21:])
+            run("d", data=packed[:4] + bytes([int(model == 0)]) + packed[5:], success=False)
+        # Pin the adaptive probability updates independently of the encoder.
+        reference = bytes.fromhex("4154313101410000001d0000000a000000617f1811004ffac1c4"
+                                  "bddd33991ffdad17dc277828634c2a33b507e034bbe6dca000000000")
+        self.assertEqual(run("d", data=reference), data)
+        self.assertEqual(run("c", "--orient", data=data), reference)
+
+    def test_orientation_blocks(self):
+        rng = random.Random(135)
+        records = bytes(rng.randrange(8) for _ in range(2 * BLOCK))
+        raw = rng.randbytes(BLOCK)
+        edited = bytearray(raw[:BLOCK // 2])
+        edited[30] ^= 7
+        data = records + raw + edited + records[:300]
+        packed = self.round_trip(data, "--small", "--orient")
+        pos = 5
+        for kind in ("coded", "coded", "raw", "recall"):
+            n, size, layout = struct.unpack_from("<3I", packed, pos)
+            self.assertFalse(layout & GRID)
+            self.assertEqual(n == size, kind == "raw")
+            self.assertEqual(bool(layout & RECALL), kind == "recall")
+            pos += 16 + size
+        self.assertEqual(pos, len(packed) - 4)
+
     def test_model_options(self):
         for flags in [("--v11", "--v9"), ("--v11", "--single"),
+                      ("--orient", "--v11"), ("--blend", "--weighted"),
                       ("--v10", "--single"), ("--v10", "--v9"),
                       ("--v8", "--independent"), ("--calibrate", "--v7"),
                       ("--v6", "--small"), ("--small", "--v2"), ("--fixed", "--v5"),

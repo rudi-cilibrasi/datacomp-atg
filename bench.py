@@ -2,6 +2,7 @@
 
 import argparse
 import filecmp
+import itertools
 from pathlib import Path
 import random
 import struct
@@ -11,7 +12,12 @@ import time
 
 ROOT = Path(__file__).resolve().parent
 ATG = ROOT / "atg"
+PROBE = ROOT / "probe"
 CODECS = [
+    ("orient", [ATG, "c", "--orient"], [ATG, "d"]),
+    ("blend", [ATG, "c", "--blend"], [ATG, "d"]),
+    ("weighted", [ATG, "c", "--weighted"], [ATG, "d"]),
+    ("static", [ATG, "c", "--weighted-fixed"], [ATG, "d"]),
     ("ATG11", [ATG, "c", "--v11"], [ATG, "d"]),
     ("ATG10", [ATG, "c", "--v10"], [ATG, "d"]),
     ("single", [ATG, "c", "--single"], [ATG, "d"]),
@@ -106,6 +112,45 @@ def recall_examples(folder):
     yield path
 
 
+def probe_examples(folder):
+    """Local structure, plus a second tile hidden by cumulative addition."""
+    rng = random.Random(101)
+    tile = low_rank_grid(64, 64, 6)
+    cumulative = bytes(x % 256 for x in itertools.accumulate(tile))
+    for name, data in [
+        ("rank-6", tile),
+        ("hidden-rank-6", cumulative),
+        ("mixed-rank", rng.randbytes(4096) + tile + cumulative + rng.randbytes(4096)),
+        ("noise", rng.randbytes(4096)),
+    ]:
+        path = folder / name
+        path.write_bytes(data)
+        yield path
+
+
+def probe_sizes(data):
+    """Read the diagnostic's key/value rows, including its header."""
+    rows = [line.split() for line in data.splitlines()]
+    return {row[0]: dict(zip(row[::2], map(int, row[1::2]))) for row in rows}
+
+
+def probe_files(files, tile_size):
+    columns = ("ATG11", "direct", "errors", "delta", "planes", "combined", "bypass",
+               "tiles", "used", "factored", "metadata")
+    print(" ".join(f"{name:>9}" for name in columns), "file")
+    totals = [0] * len(columns)
+    for path in files:
+        with path.open("rb") as stream:
+            output = subprocess.check_output([PROBE, str(tile_size)], stdin=stream, text=True)
+        rows = probe_sizes(output)
+        header, best = rows["input"], rows["combined"]
+        sizes = [header["ATG11"]] + [rows[name][name] for name in columns[1:7]]
+        values = sizes + [header["tiles"], best["used"], best["factored"], best["metadata"]]
+        print(" ".join(f"{n:9}" for n in values), path.name, flush=True)
+        totals = [a + b for a, b in zip(totals, values)]
+    print(" ".join(f"{n:9}" for n in totals), "total")
+
+
 def factor_usage(path):
     """Count selected factor blocks after a successful round trip."""
     used = total = 0
@@ -129,26 +174,38 @@ def timed(command, source, target):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     group = parser.add_mutually_exclusive_group()
+    group.add_argument("--probe", type=int, choices=(1024, 4096, 16384),
+                       help="price local factorization of ATG11 literals (build with make probe)")
+    group.add_argument("--orientation", action="store_true",
+                       help="compare ATG11 with learned placements, fixed weights and additive votes")
     group.add_argument("--phrases", action="store_true",
                        help="compare ATG11, ATG10, one level, ATG7 and xz")
     group.add_argument("--recall", action="store_true",
                        help="compare ATG11, ATG10, ATG9 and ATG7 with 256 KiB blocks against xz")
     group.add_argument("--ordinary", action="store_true",
                         help="compare ATG11 through ATG7, controls and xz on files (default: repo sources)")
-    parser.add_argument("--manifest", type=Path, help="read one input path per line, relative to the manifest")
+    parser.add_argument("--manifest", type=Path, action="append",
+                        help="read paths relative to each manifest, one per line (repeatable)")
     parser.add_argument("files", nargs="*", type=Path, help="defaults to a small built-in corpus")
     args = parser.parse_args()
     if args.manifest:
-        paths = args.manifest.read_text().splitlines()
-        args.files.extend(args.manifest.parent / line for line in paths if line.strip())
+        for manifest in args.manifest:
+            paths = manifest.read_text().splitlines()
+            args.files.extend(manifest.parent / line for line in paths if line.strip())
         if not args.files:
             parser.error("empty input manifest")
     with tempfile.TemporaryDirectory() as temp:
         folder = Path(temp)
+        if args.probe:
+            if not PROBE.exists():
+                parser.error("build the diagnostic with make probe")
+            return probe_files(args.files or probe_examples(folder), args.probe)
         packed, restored = folder / "archive", folder / "decoded"
         codecs = CODECS
         files = args.files or examples(folder)
-        if args.phrases:
+        if args.orientation:
+            codecs = [c for c in CODECS if c[0] in ("orient", "blend", "weighted", "static", "ATG11")]
+        elif args.phrases:
             codecs = [c for c in CODECS if c[0] in ("ATG11", "ATG10", "single", "ATG7", "xz -6")]
         elif args.recall:
             codecs = [(name, encoder + ["--small"], decoder)
@@ -159,7 +216,7 @@ def main():
         elif args.ordinary:
             codecs = [c for c in CODECS if c[0] in ("ATG11", "ATG10", "ATG9", "ATG8", "indep", "calib", "ATG7", "xz -6")]
             files = args.files or [ROOT / p for p in ("atg.cpp", "README.md", "bench.py", "test.py")]
-        brief = args.ordinary or args.recall or args.phrases
+        brief = args.ordinary or args.recall or args.phrases or args.orientation
         totals = {name: 0 for name, _, _ in codecs}
         print(f"{'codec':7} {'input B':>11} {'output B':>11} {'out/in':>8} "
               f"{'enc ms':>9} {'dec ms':>9} " + ("" if brief else " factored  ") + "file")

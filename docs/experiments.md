@@ -11,6 +11,8 @@ experiments you can still reproduce with the same executable.
 | Geometry | [First two models](#geometry-and-the-first-two-models) · [Selection](#atg3-model-selection) · [Factorization](#atg4-whole-block-experiment) · [Alignment](#atg5-alignment-of-recurring-byte-sequences) |
 | Prediction | [Graph](#atg6-prediction-across-blocks) · [Mixer](#atg7-hierarchical-mixing-and-learned-geometry) · [Overlap](#atg8-experiment-with-predictor-overlap) |
 | Long-range patterns | [Recall](#atg9-long-range-associative-memory) · [Phrases](#atg10-hierarchical-phrase-prediction) · [Combined model](#atg11-phrases-and-long-range-recall) |
+| Learning geometry | [Diagonal placement and controls](#learning-the-diagonal) |
+| Local structure | [Factoring prediction errors](#factoring-prediction-errors) |
 | Compatibility | [Stream format](#stream-format) |
 
 ## Using atg
@@ -592,6 +594,154 @@ ATG11 and ATG10 both used 4,569,108 bytes. Only one file exceeded the
 4 MiB block limit. ATG11 remains opt-in because the dictionary adds up
 to about 18 MiB and an extra scan for matches across blocks.
 
+## Learning the diagonal
+
+Which earlier byte should sit diagonally across from the byte being coded?
+ATG11 normally puts the highest-ranked reference there. Use `--orient` to
+try three placements and learn how much to trust each one.
+
+    ./atg c --orient input.bin oriented.atg
+    ./atg d oriented.atg restored.bin
+    python3 bench.py --orientation --manifest holdout.txt
+    python3 bench.py --orientation --manifest orientation.txt
+
+Each placement gives the diagonal to a different rank in three groups
+at once. These groups use recent copy distances, matching suffixes and
+the learned byte distances from ATG7. The other two corners are symmetric.
+The alternative placements can read the learned square's diagonal counts
+without updating them. If a candidate is missing, its corner is empty and
+the original count prediction stays in use.
+
+For each literal bit, the mixer estimates the probability under all three
+placements. The arithmetic coder uses their weighted average. Once the bit
+is known, each weight is multiplied by the probability its placement gave
+the observed bit, then the weights are normalized. This rewards lower
+ideal coding cost, measured as minus the base-two logarithm of the
+probability. Both sides do this online with integers. The archive stores
+no placement choices.
+
+Weights start at 1/2, 1/4 and 1/4. After each update, 1/256 of the mixture
+returns to those starting weights so it can recover after a change in the
+data. Each preceding byte and bit position gets its own weights, about
+24 KiB total. They reset with the literal statistics. The underlying mixer
+still trains on the original placement. Copy decisions, the row layout
+and the other predictors keep their existing rules.
+
+### Results and controls
+
+The first column of sizes repeats the [17-file sample](../holdout.txt).
+The second uses [12 additional files](../orientation.txt) set aside before
+trying the models. Values are total archive bytes for separate files.
+
+| Scoring rule | Placement | Encoder | 17 files | 12 files |
+| --- | --- | --- | ---: | ---: |
+| Half-perimeter | Original | `--v11` | 4,569,108 | 2,796,328 |
+| Half-perimeter | Fixed mixture | `--blend` | 4,570,546 | 2,796,491 |
+| Half-perimeter | Learned mixture | `--orient` | 4,566,971 | 2,795,383 |
+| Additive votes | Original | `--weighted-fixed` | 4,567,687 | 2,794,047 |
+| Additive votes | Learned mixture | `--weighted` | 4,566,722 | 2,793,622 |
+
+The additive controls give the diagonal 828 points and each side 586.
+This keeps approximately the same diagonal-to-side ratio and the same
+maximum score of 2,000. Only the three groups of literal predictions
+change. Geometry is still used elsewhere in the compressor.
+
+Learning beat the fixed mixture on 26 files and tied on three. Compared
+with ordinary ATG11 it saved 3,082 bytes (0.042%) overall, with 22 wins,
+four losses and three ties. Learning also saved 1,390 bytes under additive
+scoring. The learned additive model beat the learned geometric model by
+2,010 bytes overall. Two PDFs accounted for a 3,135-byte advantage that
+outweighed a 1,125-byte loss across the other 27 files.
+
+The results support adapting the placement on this sample. They give
+little reason to prefer the half-perimeter formula. On `/usr/bin/make`,
+median encoding time across six local runs rose from 279 ms with `--v11`
+to 378 ms with `--orient`. Decoding rose from 281 ms to 397 ms. These
+models remain opt-in.
+
+## Factoring prediction errors
+
+Can a good predictor expose simple algebraic structure in its mistakes?
+The [probe](../probe.cpp) prices this idea without adding an archive
+format. It reports estimated archive sizes and never writes an archive.
+
+    make probe
+    python3 bench.py --probe 4096
+    python3 bench.py --probe 4096 path/to/file
+    python3 bench.py --probe 4096 --manifest holdout.txt --manifest orientation.txt
+
+The first benchmark uses synthetic controls. Choose 1024, 4096 or 16384
+literal bytes per tile. The full search can take several minutes.
+
+### What the probe measures
+
+Start from ordinary ATG11. Leave local copies, cross-block recall and
+patches in place. Gather the remaining literal bytes in order within
+each block. A tile can span gaps where ATG11 copied data. Try ATG4's
+binary matrix factorization on three versions of the same tile.
+
+| Column | Input to the factorizer |
+| --- | --- |
+| `direct` | Literal bytes as they appear in the input |
+| `errors` | One bit per prediction, 1 when the mixer's more likely bit was wrong, 0 otherwise. Ties predict zero. |
+| `delta` | Difference from the previous literal modulo 256, starting each tile at zero |
+
+Each trial tests widths 16, 32, 64, 128 and 256 with at least eight rows,
+plus a width chosen by ATG4's sampled rank search when available.
+The factorizer can also use zero terms and simply code the bit planes.
+
+* `planes` allows all three inputs but forces zero factor terms.
+* `combined` chooses among all three inputs and allows factorization.
+* `bypass` separately tries storing selected literals verbatim.
+
+The last four columns count the tiles considered, tiles selected by
+`combined`, selected tiles using at least one factor term, and directory
+bytes for that plan. Run `./probe 4096 < input.bin` to see counts for
+each plan.
+
+The probe shortlists a tile when its encoded payload plus an eight-byte
+directory entry beats the bytes emitted while coding its literal bits.
+Each entry budgets two bytes each for tile index, literal count, source
+and width together, and payload length. A modified block also pays two
+bytes for the entry count and tile size. This estimate assumes spare
+layout bits can flag a directory and a reset of the literal statistics.
+
+Arithmetic coding can move byte boundaries. The probe therefore re-encodes
+the remaining stream for each shortlisted plan, including all copy flags
+and patches. It keeps a plan only if the complete block beats ATG11,
+including its raw and grid alternatives. It decodes the chosen payloads
+and checks the reconstructed block byte for byte. Later blocks start in
+the same state as ATG11. The search is greedy and can miss combinations.
+
+### Positive controls
+
+The 4 KiB example hides a rank-six grid by taking cumulative sums modulo
+256. The archive estimate fell from 4,121 bytes with ATG11 to 3,750
+with direct factorization and 817 with differences. In a separate
+[test fixture](../test.py), a 256-byte input was constructed to make
+the mixer's mistakes form a rank-three grid. Factoring those mistakes
+reduced 279 bytes to 145. Neither direct factorization nor plain bit
+planes improved that fixture. Both examples deliberately plant structure.
+
+### Ordinary files
+
+Across the same [17](../holdout.txt) and [12](../orientation.txt) files,
+ATG11 used 7,365,436 bytes for 22,183,141 input bytes. The table gives
+estimated archive bytes including headers and directory costs. Each row
+uses one tile size throughout. The three searches revisit the same files.
+
+| Tile size | Tiles tested | Planes only | Factors allowed | Verbatim bypass |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 KiB | 10,713 | 7,365,309 | 7,365,309 | 7,360,677 |
+| 4 KiB | 2,688 | 7,358,318 | 7,358,318 | 7,352,954 |
+| 16 KiB | 687 | 7,354,640 | 7,354,640 | 7,353,502 |
+
+No winning tile used a factor term. The best estimate came from storing
+391 tiles of literals verbatim at 4 KiB, saving 12,482 bytes (0.17%).
+Two PDFs contributed 12,091 of those bytes. This suggests a small benefit
+from bypassing the mixer on hard regions of otherwise compressible files.
+The search found no benefit from local factorization on this sample.
+
 ## Stream format
 
 The default encoder writes ATG7. Use `--v11` for phrases with recall,
@@ -606,14 +756,16 @@ AT10 and AT11 avoid ambiguity with ATG1 and its first block length.
 The columns below give the encoder option for each byte value.
 
 ~~~text
-  Magic    0         1                2
-  ATG6     --v6      --no-merge       --stats-only
-  ATG7     --v7      --fixed          reserved
-  ATG8     --v8      --independent    --calibrate
-  ATG9     --v9      reserved         reserved
-  AT10     --v10     --single         reserved
-  AT11     --v11     reserved         reserved
+  Magic    0         1                2              3             4
+  ATG6     --v6      --no-merge       --stats-only   reserved      reserved
+  ATG7     --v7      --fixed          reserved       reserved      reserved
+  ATG8     --v8      --independent    --calibrate    reserved      reserved
+  ATG9     --v9      reserved         reserved       reserved      reserved
+  AT10     --v10     --single         reserved       reserved      reserved
+  AT11     --v11     --orient         --blend        --weighted    --weighted-fixed
 ~~~
+
+Older ATG11 decoders accept only model byte 0. Use `--v11` for those readers.
 
 For ATG7 through ATG11, `--small` changes only where the encoder ends blocks,
 so it needs no flag.
