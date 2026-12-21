@@ -1,0 +1,17 @@
+/usr/share/common-licenses/GPL-3
+/usr/share/zoneinfo/tzdata.zi
+/usr/share/mime/mime.cache
+/usr/bin/tar
+/usr/share/fonts/truetype/dejavu/DejaVuMathTeXGyre.ttf
+/usr/share/iso-codes/json/iso_3166-1.json
+/usr/lib/python3.12/ast.py
+/usr/lib/python3.12/typing.py
+/usr/share/vim/vim91/doc/eval.txt
+/usr/share/vim/vim91/doc/options.txt
+/usr/share/vim/vim91/doc/version9.txt
+/usr/share/perl/5.38.2/unicore/Name.pl
+/usr/share/texmf/doc/fonts/lm/lm-info.pdf
+/usr/share/texlive/texmf-dist/tex/latex/beamer2thesis/logopolito.jpg
+/usr/share/i18n/charmaps/UTF-8.gz
+/usr/share/doc/systemd/NEWS.gz
+/usr/bin/python3.12

@@ -1,0 +1,186 @@
+"""Compare archive sizes and wall times, verifying every decoded file."""
+
+import argparse
+import filecmp
+from pathlib import Path
+import random
+import struct
+import subprocess
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parent
+ATG = ROOT / "atg"
+CODECS = [
+    ("ATG11", [ATG, "c", "--v11"], [ATG, "d"]),
+    ("ATG10", [ATG, "c", "--v10"], [ATG, "d"]),
+    ("single", [ATG, "c", "--single"], [ATG, "d"]),
+    ("ATG9", [ATG, "c", "--v9"], [ATG, "d"]),
+    ("ATG8", [ATG, "c", "--v8"], [ATG, "d"]),
+    ("indep", [ATG, "c", "--independent"], [ATG, "d"]),
+    ("calib", [ATG, "c", "--calibrate"], [ATG, "d"]),
+    ("ATG7", [ATG, "c", "--v7"], [ATG, "d"]),
+    ("fixed", [ATG, "c", "--fixed"], [ATG, "d"]),
+    ("small", [ATG, "c", "--small"], [ATG, "d"]),
+    ("mixer", [ATG, "c", "--small", "--fixed"], [ATG, "d"]),
+    ("ATG6", [ATG, "c", "--v6"], [ATG, "d"]),
+    ("frozen", [ATG, "c", "--no-merge"], [ATG, "d"]),
+    ("stats", [ATG, "c", "--stats-only"], [ATG, "d"]),
+    ("ATG5", [ATG, "c", "--v5"], [ATG, "d"]),
+    ("votes", [ATG, "c", "--votes"], [ATG, "d"]),
+    ("factor", [ATG, "c", "--factor"], [ATG, "d"]),
+    ("ATG3", [ATG, "c", "--v3"], [ATG, "d"]),
+    ("ATG2", [ATG, "c", "--v2"], [ATG, "d"]),
+    ("ATG1", [ATG, "c", "--legacy"], [ATG, "d"]),
+    ("plain", [ATG, "c", "--plain"], [ATG, "d"]),
+    ("xz -6", ["xz", "-6", "-T1", "-c"], ["xz", "-dc"]),
+]
+
+
+def low_rank_grid(width, height, rank):
+    """Sum random binary outer products independently on all eight planes."""
+    rng = random.Random(425)
+    rows = [rng.randbytes(height) for _ in range(rank)]
+    cols = [rng.randbytes(width) for _ in range(rank)]
+    data = bytearray(width * height)
+    for row, col in zip(rows, cols):
+        for i, a in enumerate(row):
+            for j, b in enumerate(col):
+                data[i * width + j] ^= a & b
+    return data
+
+
+def examples(folder):
+    rng = random.Random(123)
+    row = [rng.randrange(16) for _ in range(256)]
+    grid = bytes((rng.randrange(16) << 4) | row[i % 256] for i in range(65536))
+    high = bytes((x >> 4) | ((x & 15) << 4) for x in grid)
+    repeated = rng.randbytes(1024) * 64
+    noise = rng.randbytes(65536)
+    rows, columns = rng.randbytes(251), rng.randbytes(256)
+    records = b"".join(f"record {i} has value {rng.randrange(100)}\n".encode()
+                       for i in range(3000))
+    factors = low_rank_grid(257, 251, 6)
+    noisy = factors.copy()
+    rng = random.Random(515)
+    for pos in rng.sample(range(len(noisy)), 1000):
+        noisy[pos] ^= 1 << rng.randrange(8)
+    yield ROOT / "atg.cpp"
+    for name, data in [
+        ("records", records),
+        ("shared-low-bits", grid),
+        ("shared-high-bits", high),
+        ("xor-grid", bytes(a ^ b for a in rows for b in columns)),
+        ("add-grid", bytes((a + b) & 255 for a in rows for b in columns)),
+        ("rank-6", factors),
+        ("rank-6-noisy", noisy),
+        ("repeated", repeated),
+        ("random", noise),
+    ]:
+        path = folder / name
+        path.write_bytes(data)
+        yield path
+
+
+def recall_examples(folder):
+    """Use 256 KiB blocks so each example exercises multiple blocks."""
+    rng = random.Random(4807)
+    source, gap = rng.randbytes(262144), rng.randbytes(262144)
+    edited = bytearray(source)
+    for i in range(110, len(edited), 157):
+        edited[i] ^= 128
+    for name, tail in [("exact", source), ("edited", b"prefix" + edited),
+                       ("unrelated", rng.randbytes(len(source)))]:
+        path = folder / name
+        path.write_bytes(source + gap + tail)
+        yield path
+
+    # Mix recall with freshly generated records, so the phrase predictor
+    # has work to do both before and after the patched copies.
+    records = bytearray()
+    while len(records) < 2 * len(source):
+        status = rng.choice(("pending", "ok", "ok", "expired"))
+        records.extend(f"request {rng.randrange(4000)} status={status} size={rng.randrange(8192)}\n".encode())
+    path = folder / "mixed"
+    path.write_bytes(source + records[:len(source)] + edited[:len(source)//2] + records[len(source):])
+    yield path
+
+
+def factor_usage(path):
+    """Count selected factor blocks after a successful round trip."""
+    used = total = 0
+    with path.open("rb") as stream:
+        stream.seek(4)
+        while int.from_bytes(stream.read(4), "little"):
+            size, layout, _ = struct.unpack("<3I", stream.read(12))
+            total += 1
+            used += bool(layout & (1 << 30))
+            stream.seek(size, 1)
+    return f"{used}/{total}"
+
+
+def timed(command, source, target):
+    with source.open("rb") as src, target.open("wb") as dst:
+        start = time.perf_counter()
+        subprocess.run(command, stdin=src, stdout=dst, check=True)
+        return 1000 * (time.perf_counter() - start)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--phrases", action="store_true",
+                       help="compare ATG11, ATG10, one level, ATG7 and xz")
+    group.add_argument("--recall", action="store_true",
+                       help="compare ATG11, ATG10, ATG9 and ATG7 with 256 KiB blocks against xz")
+    group.add_argument("--ordinary", action="store_true",
+                        help="compare ATG11 through ATG7, controls and xz on files (default: repo sources)")
+    parser.add_argument("--manifest", type=Path, help="read one input path per line, relative to the manifest")
+    parser.add_argument("files", nargs="*", type=Path, help="defaults to a small built-in corpus")
+    args = parser.parse_args()
+    if args.manifest:
+        paths = args.manifest.read_text().splitlines()
+        args.files.extend(args.manifest.parent / line for line in paths if line.strip())
+        if not args.files:
+            parser.error("empty input manifest")
+    with tempfile.TemporaryDirectory() as temp:
+        folder = Path(temp)
+        packed, restored = folder / "archive", folder / "decoded"
+        codecs = CODECS
+        files = args.files or examples(folder)
+        if args.phrases:
+            codecs = [c for c in CODECS if c[0] in ("ATG11", "ATG10", "single", "ATG7", "xz -6")]
+        elif args.recall:
+            codecs = [(name, encoder + ["--small"], decoder)
+                      for name, encoder, decoder in CODECS
+                      if name in ("ATG11", "ATG10", "ATG9", "ATG7")]
+            codecs.append(next(codec for codec in CODECS if codec[0] == "xz -6"))
+            files = args.files or recall_examples(folder)
+        elif args.ordinary:
+            codecs = [c for c in CODECS if c[0] in ("ATG11", "ATG10", "ATG9", "ATG8", "indep", "calib", "ATG7", "xz -6")]
+            files = args.files or [ROOT / p for p in ("atg.cpp", "README.txt", "bench.py", "test.py")]
+        brief = args.ordinary or args.recall or args.phrases
+        totals = {name: 0 for name, _, _ in codecs}
+        print(f"{'codec':7} {'input B':>11} {'output B':>11} {'out/in':>8} "
+              f"{'enc ms':>9} {'dec ms':>9} " + ("" if brief else " factored  ") + "file")
+        for source in files:
+            n = source.stat().st_size
+            for name, encoder, decoder in codecs:
+                enc = timed(encoder, source, packed)
+                dec = timed(decoder, packed, restored)
+                filecmp.clear_cache()
+                if not filecmp.cmp(source, restored, shallow=False):
+                    raise SystemExit(f"{name} failed to reproduce {source}")
+                size = packed.stat().st_size
+                totals[name] += size
+                ratio = f"{size / n:.2%}" if n else "n/a"
+                usage = factor_usage(packed) if name == "factor" else "-"
+                column = "" if brief else f"{usage:>9}  "
+                print(f"{name:7} {n:11} {size:11} {ratio:>8} {enc:9.1f} {dec:9.1f} {column}"
+                      f"{source if args.files else source.name}", flush=True)
+        if brief:
+            print("Total archive bytes  " + "  ".join(f"{k} {v:,}" for k, v in totals.items()))
+
+
+if __name__ == "__main__":
+    main()
